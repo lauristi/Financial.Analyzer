@@ -2,109 +2,212 @@
 @using Server.Web.Components.Shared
 @rendermode InteractiveServer
 
-<header>
-    <p></p>
-</header>
+<UXMessageComponent />
 
-<div class="container-fluid py-4">
+<div class="d-flex flex-column gap-4">
+    @* Barra de título da tela + navegação principal *@
+    <div class="d-flex align-items-center justify-content-between flex-wrap gap-3">
+        <div>
+            <h1 class="h5 fw-bold mb-1" style="color: var(--fa-text);">Processador de Extratos Bancários</h1>
+            <p class="mb-0 small" style="color: var(--fa-text-muted);">
+                Fluxo em 2 etapas: importe os CSVs para gerar a pré-planilha revisável e reenvie após os ajustes manuais.
+            </p>
+        </div>
 
-    @* Alert global *@
-    <div class="row mb-3">
-        <div class="col-12">
-            <UXMessageComponent />
+        <div class="fa-tabs" role="tablist">
+            <button type="button"
+                    class="fa-tab-btn @(ActiveTab == "main" ? "active" : "")"
+                    @onclick='() => ChangeTab("main")'>
+                Análise Financeira
+            </button>
+            <button type="button"
+                    class="fa-tab-btn @(ActiveTab == "debug" ? "active" : "")"
+                    @onclick='() => ChangeTab("debug")'>
+                Diagnóstico HTTP
+            </button>
         </div>
     </div>
 
-    @* Navegação por Abas - Lógica controlada pelo activeTab *@
-    <ul class="nav nav-tabs mb-4" role="tablist">
-        <li class="nav-item">
-            <button class="nav-link @(activeTab == "main" ? "active" : "")"
-                    @onclick='() => ChangeTab("main")'
-                    type="button">
-                <i class="bi bi-graph-up-arrow me-2"></i>Análise Financeira
-            </button>
-        </li>
-        <li class="nav-item">
-            <button class="nav-link @(activeTab == "debug" ? "active" : "")"
-                    @onclick='() => ChangeTab("debug")'
-                    type="button">
-                <i class="bi bi-terminal me-2"></i>Simulador de Erros
-            </button>
-        </li>
-    </ul>
-
-    <div class="tab-content">
-        @if (activeTab == "main")
-        {
-            @* Aba Principal *@
-            <div class="tab-pane fade show active">
-                <div class="row g-4">
-                    @* Coluna de Uploads *@
-                    <div class="col-lg-4 col-md-5">
-                        <div class="d-flex flex-column gap-3">
-
-                            <div class="card shadow-sm border-0">
-                                <div class="card-header bg-primary text-white py-1 small fw-bold text-uppercase">Importação de Extratos</div>
-                                <div class="card-body p-3">
-                                    <div class="upload-container-fluid">
-                                        <UploadStatementComponent OnUpload="ProcessStatementUpload" />
-                                    </div>
-                                </div>
-                            </div>
-
-                            <div class="card shadow-sm border-0">
-                                @* Alterado para bg-dark e corrigido o texto *@
-                                <div class="card-header bg-dark text-white py-1 small fw-bold text-uppercase">
-                                    Processamento da Pré-Planilha
-                                </div>
-                                <div class="card-body p-3">
-                                    <div class="upload-container-fluid">
-                                        <UploadExcelComponent OnUpload="ProcessExcelUpload" />
-                                    </div>
-                                </div>
-                            </div>
-
-                            <div class="card shadow-sm border-0">
-                                <div class="card-header bg-warning text-dark py-1 small fw-bold text-uppercase">Importação de Despesas</div>
-                                <div class="card-body p-3">
-                                    <div class="upload-container-fluid">
-                                        <UploadExpenseComponent OnUpload="ProcessExpenseUpload" />
-                                    </div>
-                                </div>
+    @if (ActiveTab == "main")
+    {
+        <div class="row g-4 align-items-start">
+            @* Coluna Esquerda: Fluxo de Uploads (Passo 1, Passo 2 e Catálogo expenses.xlsx) *@
+            <div class="col-lg-4 d-flex flex-column gap-3">
+                <FileUploadCard StepBadge="Passo 1"
+                                BadgeClass="fa-badge-primary"
+                                Title="Extratos Bancários (CSV)"
+                                Description="Aplica regras locais (expenses.xlsx) e gera a pré-planilha para revisão."
+                                Accept=".csv"
+                                AllowMultiple="true"
+                                ButtonLabel="Processar Extratos CSV"
+                                LoadingMessage="@(UseAiAnalysis ? "Lendo extratos CSV e consultando motor de IA..." : "Lendo extratos CSV e aplicando regras locais...")"
+                                OnUpload="ProcessStatementUpload">
+                    <ExtraOptions>
+                        <div class="fa-switch-box @(UseAiAnalysis ? "is-on" : "")">
+                            <div class="form-check form-switch m-0 d-flex align-items-center justify-content-between gap-2 ps-0">
+                                <label class="form-check-label fa-switch-label" for="toggleAiAnalysis">
+                                    <span class="d-block fw-semibold">Análise por I.A. (Experimental)</span>
+                                    <span class="fa-switch-hint">
+                                        @(UseAiAnalysis
+                                            ? "Ativada: itens pendentes (???) serão classificados pela IA."
+                                            : "Desativada: processamento imediato apenas com regras locais.")
+                                    </span>
+                                </label>
+                                <input class="form-check-input m-0 fa-switch-input"
+                                       type="checkbox"
+                                       role="switch"
+                                       id="toggleAiAnalysis"
+                                       @bind="UseAiAnalysis" />
                             </div>
                         </div>
-                    </div>
+                    </ExtraOptions>
+                </FileUploadCard>
 
-                    @* Coluna do Dashboard *@
-                    <div class="col-lg-8 col-md-7">
-                        <div class="card shadow-sm border-0 h-100">
-                            <div class="card-header bg-dark text-white py-1 small fw-bold text-center">
-                                COMPILADO VALORES DAS PLANLHAS PROCESSADAS
-                            </div>
-                            <div class="card-body bg-white p-4">
-                                <FinancialDashboardComponent Data="@statementResult.Dashboard" />
-                            </div>
+                <FileUploadCard StepBadge="Passo 2"
+                                BadgeClass="fa-badge-success"
+                                Title="Pré-Planilha Revisada"
+                                Description="Consolida os ajustes humanos e gera o relatório final agrupado."
+                                Accept=".xlsx,.xls"
+                                AllowMultiple="false"
+                                ButtonLabel="Gerar Planilha Final"
+                                LoadingMessage="Consolidando pré-planilha revisada e calculando totais..."
+                                OnUpload="ProcessExcelUpload" />
+
+                <FileUploadCard StepBadge="Catálogo"
+                                BadgeClass="fa-badge-neutral"
+                                Title="Base de Despesas (expenses.xlsx)"
+                                Description="Lista rápida de despesas conhecidas (Origem, Grupo e SubGrupo)."
+                                Accept=".xlsx"
+                                AllowMultiple="false"
+                                ButtonLabel="Atualizar Catálogo"
+                                LoadingMessage="Atualizando planilha expenses.xlsx no servidor..."
+                                SecondaryActionLabel="Baixar atual"
+                                OnSecondaryAction="DownloadExpensesAsync"
+                                OnUpload="ProcessExpenseUpload" />
+            </div>
+
+            @* Coluna Direita: Abas Consolidado e Auditoria *@
+            <div class="col-lg-8 d-flex flex-column gap-3">
+                @if (!string.IsNullOrWhiteSpace(StatementResult.AiFallbackReason))
+                {
+                    <div class="fa-card px-3 py-2" style="background-color: var(--fa-warning-soft); border-color: var(--fa-warning-border);">
+                        <div class="d-flex align-items-center gap-2 small">
+                            <span class="fa-badge fa-badge-warning">IA indisponível</span>
+                            <span style="color: var(--fa-text-secondary);">@StatementResult.AiFallbackReason</span>
                         </div>
                     </div>
-                </div>
-            </div>
-        }
-        else if (activeTab == "debug")
-        {
-            @* Aba de Debug *@
-            <div class="tab-pane fade show active">
-                <div class="card border-danger shadow-sm">
-                    <div class="card-body bg-white rounded">
-                        <ErrorSimulatorComponent />
+                }
+
+                @* Sub-abas do painel de resultado: Consolidado vs Auditoria *@
+                <div class="d-flex align-items-center justify-content-between flex-wrap gap-2">
+                    <div class="fa-tabs" role="tablist">
+                        <button type="button"
+                                class="fa-tab-btn @(ActiveResultTab == "consolidated" ? "active" : "")"
+                                @onclick='() => ChangeResultTab("consolidated")'>
+                            Consolidado
+                        </button>
+                        <button type="button"
+                                class="fa-tab-btn d-inline-flex align-items-center gap-2 @(ActiveResultTab == "audit" ? "active" : "")"
+                                @onclick='() => ChangeResultTab("audit")'>
+                            <span>Auditoria</span>
+                            @if (AuditAttentionCount > 0)
+                            {
+                                <span class="fa-badge @(HasAuditErrors ? "fa-badge-danger" : "fa-badge-warning")">@AuditAttentionCount</span>
+                            }
+                            else if (StatementResult.SpendingDataList.Count > 0)
+                            {
+                                <span class="fa-badge fa-badge-neutral">@StatementResult.SpendingDataList.Count</span>
+                            }
+                        </button>
                     </div>
+
+                    @if (!string.IsNullOrWhiteSpace(StatementResult.FileBase64))
+                    {
+                        <button type="button" class="fa-btn-ghost" @onclick="RedownloadLastReportAsync">
+                            Baixar último Excel
+                        </button>
+                    }
                 </div>
+
+                @if (ActiveResultTab == "consolidated")
+                {
+                    <section class="fa-card">
+                        <div class="fa-card-header">
+                            <div>
+                                <h2 class="fa-card-title">Resumo Financeiro Consolidado</h2>
+                                <p class="fa-card-subtitle">
+                                    @(string.IsNullOrWhiteSpace(StatementResult.FileName)
+                                        ? "Aguardando envio de arquivos"
+                                        : $"Último relatório gerado: {StatementResult.FileName}")
+                                </p>
+                            </div>
+                        </div>
+
+                        <div class="fa-card-body">
+                            <FinancialDashboardComponent Data="@StatementResult.Dashboard"
+                                                         Transactions="@StatementResult.SpendingDataList" />
+                        </div>
+                    </section>
+
+                    @if (StatementResult.SuggestedRules.Count > 0)
+                    {
+                        <section class="fa-card">
+                            <div class="fa-card-header">
+                                <div>
+                                    <h3 class="fa-card-title">Novas Regras Sugeridas para <code>expenses.xlsx</code></h3>
+                                    <p class="fa-card-subtitle">Também incluídas na aba "Novas Regras Sugeridas" da Planilha Final para copiar/colar</p>
+                                </div>
+                                <span class="fa-badge fa-badge-primary">@StatementResult.SuggestedRules.Count sugestão(ões)</span>
+                            </div>
+
+                            <div class="fa-card-body p-0">
+                                <div class="table-responsive" style="max-height: 260px; overflow-y: auto;">
+                                    <table class="table table-sm mb-0" style="font-size: 0.82rem;">
+                                        <thead>
+                                            <tr style="background-color: var(--fa-bg); color: var(--fa-text-muted);">
+                                                <th class="px-3 py-2">Origem (Coluna A)</th>
+                                                <th class="px-3 py-2">Grupo (Coluna B)</th>
+                                                <th class="px-3 py-2">SubGrupo (Coluna C)</th>
+                                                <th class="px-3 py-2 text-end">Ocorrências</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            @foreach (var rule in StatementResult.SuggestedRules)
+                                            {
+                                                <tr>
+                                                    <td class="px-3 py-2 fw-medium">@rule.Origin</td>
+                                                    <td class="px-3 py-2"><span class="fa-badge fa-badge-neutral">@rule.Group</span></td>
+                                                    <td class="px-3 py-2 text-muted">@(string.IsNullOrWhiteSpace(rule.SubGroup) ? "—" : rule.SubGroup)</td>
+                                                    <td class="px-3 py-2 text-end tabular-nums">@rule.Occurrences</td>
+                                                </tr>
+                                            }
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+                        </section>
+                    }
+                }
+                else
+                {
+                    @if (StatementResult.SpendingDataList.Count > 0 || (StatementResult.ImportAudit != null && StatementResult.ImportAudit.TotalFilesProcessed > 0))
+                    {
+                        <TransactionPreviewComponent Transactions="@StatementResult.SpendingDataList"
+                                                     ImportAudit="@StatementResult.ImportAudit" />
+                    }
+                    else
+                    {
+                        <section class="fa-card p-4 text-center" style="color: var(--fa-text-muted); font-size: 0.84rem;">
+                            <p class="mb-1 fw-semibold" style="color: var(--fa-text);">Nenhuma auditoria disponível ainda</p>
+                            <p class="mb-0">Processe extratos CSV no Passo 1 ou uma pré-planilha no Passo 2 para inspecionar linhas, duplicidades e lançamentos.</p>
+                        </section>
+                    }
+                }
             </div>
-        }
-    </div>
-
-    @* Rodapé com versão *@
-    <div class="mt-4 border-top pt-2 d-flex justify-content-end">
-        <span class="badge bg-light text-dark border">v1.0.0</span>
-    </div>
-
+        </div>
+    }
+    else
+    {
+        <ErrorSimulatorComponent />
+    }
 </div>

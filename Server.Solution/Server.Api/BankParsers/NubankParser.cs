@@ -1,65 +1,33 @@
-﻿using Server.Api.Infrastructure.Interface;
-using Server.Api.Models;
+﻿using Financial.Analyzer.Contracts.Constants;
+using Server.Api.Infrastructure.Interface;
+using System.Globalization;
+using System.Text;
 
 namespace Server.Api.Parsers
 {
-    public class NubankParser : IBankParser
+    /// <summary>
+    /// Parser para faturas CSV do cartão Nubank (UTF-8 com cabeçalho date,title,amount).
+    /// Na fatura Nubank, compras vêm com valor positivo (ex.: "25,04") e pagamentos/estornos vêm negativos
+    /// (ex.: "- 2.410,30"); por isso <see cref="InvertSign"/> é habilitado para padronizar saídas como negativas.
+    /// </summary>
+    public sealed class NubankParser : BaseBankCsvParser
     {
-        private readonly IDataSanitizerService _dataSanitizerService;
-
-        public NubankParser(IDataSanitizerService dataSanitizerService)
+        public NubankParser(IDataSanitizerService sanitizer) : base(sanitizer)
         {
-            _dataSanitizerService = dataSanitizerService;
         }
 
-        public BankType TargetBank => BankType.Nubank;
+        public override string BankCode => BankCodes.Nubank;
+        public override Encoding FileEncoding => Encoding.UTF8;
 
-        public bool CanParse(string headerLine)
-        {
-            if (string.IsNullOrWhiteSpace(headerLine)) return false;
+        // Compras na fatura Nubank vêm positivas; inverte para manter convenção: saída = negativo, crédito = positivo
+        protected override bool InvertSign => true;
 
-            string[] columns = headerLine.Split(new[] { ';', ',' }, StringSplitOptions.None)
-                                        .Select(c => c.Trim().Replace("\"", ""))
-                                        .ToArray();
+        protected override string[] DateFormats => new[] { "yyyy-MM-dd", "dd/MM/yyyy", "dd-MM-yyyy" };
+        protected override CultureInfo NumberCulture => new("pt-BR");
 
-            return columns.Contains("date") &&
-                   columns.Contains("title") &&
-                   columns.Contains("amount");
-        }
-
-        public async Task<List<TransactionModel>> ParseAsync(StreamReader reader)
-        {
-            var transactionModels = new List<TransactionModel>();
-            string? line;
-
-            while ((line = await reader.ReadLineAsync()) != null)
-            {
-                if (string.IsNullOrWhiteSpace(line)) continue;
-
-                try
-                {
-                    string[] dataColumns = line.Split(new[] { ';', ',' }, StringSplitOptions.None)
-                                               .Select(c => c.Trim().Replace("\"", ""))
-                                               .ToArray();
-
-                    if (dataColumns.Length >= 3)
-                    {
-                        transactionModels.Add(new TransactionModel
-                        {
-                            Date = DateTime.Parse(dataColumns[0]),
-                            Description = dataColumns[1],
-                            Value = _dataSanitizerService.NormalizeStringToDecimal(dataColumns[2]),
-                            OriginBank = "NuBank"
-                        });
-                    }
-                }
-                catch
-                {
-                    // Ignora linhas malformatadas
-                }
-            }
-
-            return transactionModels;
-        }
+        protected override string[] RequiredHeaderColumns => new[] { "date", "title", "amount" };
+        protected override string[] DateColumnAliases => new[] { "date" };
+        protected override string[] DescriptionColumnAliases => new[] { "title" };
+        protected override string[] ValueColumnAliases => new[] { "amount" };
     }
 }

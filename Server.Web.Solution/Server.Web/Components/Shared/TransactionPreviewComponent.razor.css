@@ -1,0 +1,63 @@
+.fa-audit-file {
+    padding: 10px 12px;
+    border-radius: var(--fa-radius-sm);
+    background-color: var(--fa-bg);
+    border: 1px solid var(--fa-border);
+    font-size: 0.82rem;
+}
+
+.fa-audit-errors {
+    padding-left: 18px;
+    font-size: 0.78rem;
+    color: var(--fa-danger);
+}
+
+.fa-search-input {
+    width: 210px;
+    font-size: 0.8rem;
+    border-color: var(--fa-border);
+}
+
+.fa-table-scroll {
+    max-height: 380px;
+    overflow-y: auto;
+}
+
+.fa-table thead th {
+    position: sticky;
+    top: 0;
+    background-color: var(--fa-bg);
+    color: var(--fa-text-muted);
+    font-size: 0.74rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    border-bottom: 1px solid var(--fa-border);
+    padding: 9px 12px;
+    z-index: 1;
+}
+
+.fa-table tbody td {
+    padding: 9px 12px;
+    vertical-align: middle;
+    border-color: var(--fa-surface-subtle);
+    font-size: 0.82rem;
+}
+
+.fa-row-duplicate {
+    background-color: var(--fa-warning-soft);
+}
+
+.fa-tx-note {
+    font-size: 0.74rem;
+    color: var(--fa-text-muted);
+    margin-top: 2px;
+}
+
+.fa-val-pos {
+    color: var(--fa-success);
+}
+
+.fa-val-neg {
+    color: var(--fa-text);
+}

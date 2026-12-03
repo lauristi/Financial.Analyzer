@@ -1,0 +1,88 @@
+@namespace Server.Web.Components.Shared
+
+<section class="fa-card upload-card">
+    <div class="fa-card-header">
+        <div class="min-w-0">
+            <div class="d-flex align-items-center gap-2">
+                @if (!string.IsNullOrWhiteSpace(StepBadge))
+                {
+                    <span class="fa-badge @BadgeClass">@StepBadge</span>
+                }
+                <h2 class="fa-card-title">@Title</h2>
+            </div>
+            @if (!string.IsNullOrWhiteSpace(Description))
+            {
+                <p class="fa-card-subtitle">@Description</p>
+            }
+        </div>
+
+        @if (!string.IsNullOrWhiteSpace(SecondaryActionLabel) && OnSecondaryAction.HasDelegate)
+        {
+            <button type="button"
+                    class="fa-btn-ghost"
+                    @onclick="InvokeSecondaryActionAsync"
+                    disabled="@IsLoading">
+                @SecondaryActionLabel
+            </button>
+        }
+    </div>
+
+    <div class="fa-card-body d-flex flex-column gap-3">
+        <label class="fa-dropzone @(HasFiles ? "has-files" : "")">
+            <InputFile multiple="@AllowMultiple"
+                       accept="@Accept"
+                       OnChange="HandleFileSelected"
+                       class="fa-dropzone-input" />
+            <div class="fa-dropzone-content">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                    <polyline points="17 8 12 3 7 8" />
+                    <line x1="12" y1="3" x2="12" y2="15" />
+                </svg>
+                <span class="fa-dropzone-label">
+                    @if (HasFiles)
+                    {
+                        @(SelectedFiles.Count == 1 ? "1 arquivo pronto — clique para alterar" : $"{SelectedFiles.Count} arquivos prontos — clique para alterar")
+                    }
+                    else
+                    {
+                        @($"Clique para selecionar ({Accept})")
+                    }
+                </span>
+            </div>
+        </label>
+
+        @if (HasFiles)
+        {
+            <ul class="fa-file-list">
+                @foreach (var file in SelectedFiles)
+                {
+                    <li>
+                        <span class="fa-file-name" title="@file.Name">@file.Name</span>
+                        <span class="fa-file-size tabular-nums">@FormatFileSize(file.Size)</span>
+                    </li>
+                }
+            </ul>
+        }
+
+        @if (ExtraOptions != null)
+        {
+            @ExtraOptions
+        }
+
+        <button type="button"
+                class="fa-btn-primary w-100 d-flex align-items-center justify-content-center gap-2"
+                @onclick="UploadAsync"
+                disabled="@(!CanUpload)">
+            @if (IsLoading)
+            {
+                <span class="spinner-border spinner-border-sm" aria-hidden="true"></span>
+                <span>Processando...</span>
+            }
+            else
+            {
+                <span>@ButtonLabel</span>
+            }
+        </button>
+    </div>
+</section>

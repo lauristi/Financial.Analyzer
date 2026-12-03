@@ -1,31 +1,33 @@
-﻿@page "/error-simulator"
-@using System.Net.Http.Json
+﻿@namespace Server.Web.Components.Shared
 
-<div class="card p-4 shadow-sm">
-    <h3 class="mb-4 text-secondary">Simulador de Exceções - Middleware</h3>
-
-    <div class="d-flex gap-3 flex-wrap">
-        <button class="btn btn-outline-danger" @onclick='() => CallEndpoint("exception")'>
-            <i class="bi bi-bug"></i> Simular Erro Genérico (500)
-        </button>
-
-        <button class="btn btn-outline-warning" @onclick='() => CallEndpoint("business-error")'>
-            <i class="bi bi-exclamation-triangle"></i> Simular Erro de Negócio (400)
-        </button>
-
-        <button class="btn btn-outline-info" @onclick='() => CallEndpoint("validation-errors")'>
-            <i class="bi bi-list-check"></i> Simular Erro de Validação (422)
-        </button>
+<section class="fa-card">
+    <div class="fa-card-header">
+        <div>
+            <h2 class="fa-card-title">Simulador de Envelopes e Exceções (Core.HttpHandleResults)</h2>
+            <p class="fa-card-subtitle">Valida em tempo real o contrato único GenericResponseEnvelope + ErrorDetails em cenários 400 e 500</p>
+        </div>
+        @if (!string.IsNullOrWhiteSpace(LastStatusCode))
+        {
+            <span class="fa-badge fa-badge-neutral">HTTP @LastStatusCode</span>
+        }
     </div>
 
-    @if (!string.IsNullOrEmpty(ResponseJson))
-    {
-        <div class="mt-4 animate__animated animate__fadeIn">
-            <div class="d-flex justify-content-between align-items-center">
-                <h5>Resposta do Middleware:</h5>
-                <span class="badge bg-dark">Status: @LastStatusCode</span>
-            </div>
-            <pre class="bg-dark text-light p-3 border rounded mt-2" style="max-height: 400px; overflow-y: auto;">@ResponseJson</pre>
+    <div class="fa-card-body d-flex flex-column gap-3">
+        <div class="d-flex gap-2 flex-wrap">
+            <button type="button" class="fa-btn-ghost" @onclick='() => CallEndpointAsync("exception")'>
+                Simular Erro Interno (500)
+            </button>
+            <button type="button" class="fa-btn-ghost" @onclick='() => CallEndpointAsync("business-error")'>
+                Simular Regra de Negócio (400)
+            </button>
+            <button type="button" class="fa-btn-ghost" @onclick='() => CallEndpointAsync("validation-errors")'>
+                Simular Múltiplas Validações (400)
+            </button>
         </div>
-    }
-</div>
+
+        @if (!string.IsNullOrWhiteSpace(ResponseJson))
+        {
+            <pre class="p-3 rounded border mb-0 small" style="background-color: #0f172a; color: #e2e8f0; max-height: 360px; overflow-y: auto;">@ResponseJson</pre>
+        }
+    </div>
+</section>

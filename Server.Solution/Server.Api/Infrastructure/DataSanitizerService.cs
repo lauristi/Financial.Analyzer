@@ -4,84 +4,112 @@ using System.Text;
 
 namespace Server.Api.Infrastructure
 {
+    /// <summary>
+    /// Implementação enxuta e determinística de higienização de textos e valores financeiros.
+    /// Detecta explicitamente o separador decimal (',' vs '.') para nunca confundir vírgula decimal
+    /// brasileira ("25,00") com separador de milhar americano (o que multiplicaria o valor por 100).
+    /// </summary>
     public class DataSanitizerService : IDataSanitizerService
     {
-        public string NormalizeString(string text)
+        private static readonly CultureInfo PtBrCulture = new("pt-BR");
+
+        private const NumberStyles MonetaryStyles =
+            NumberStyles.AllowLeadingSign |
+            NumberStyles.AllowTrailingSign |
+            NumberStyles.AllowThousands |
+            NumberStyles.AllowDecimalPoint |
+            NumberStyles.AllowLeadingWhite |
+            NumberStyles.AllowTrailingWhite;
+
+        public string NormalizeForComparison(string? text)
         {
-            if (string.IsNullOrEmpty(text)) return string.Empty;
+            if (string.IsNullOrWhiteSpace(text))
+                return string.Empty;
 
-            // Remove aspas e pontuações comuns de CSV antes de normalizar acentos
-            //string cleanText = text.Replace("\"", "").Replace(";", "").Replace(",", "");
+            // Decompõe caracteres acentuados (FormD) e descarta marcas diacríticas (NonSpacingMark)
+            string decomposed = text.Normalize(NormalizationForm.FormD);
+            var sb = new StringBuilder(decomposed.Length);
 
-            text = text.Normalize(NormalizationForm.FormD);
-            var chars = text.Where(c => CharUnicodeInfo.GetUnicodeCategory(c) !=
-                                             UnicodeCategory.NonSpacingMark)
-                                 .ToArray();
-
-            return new string(chars).Normalize(NormalizationForm.FormC).ToLowerInvariant().Trim();
-        }
-
-        public string NormalizeStringSize(string text, int size)
-        {
-            string normalized = text;
-            try
+            foreach (char c in decomposed)
             {
-                if (text.Length > size)
+                if (CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.NonSpacingMark)
                 {
-                    normalized = text.Substring(0, size);
+                    sb.Append(c);
                 }
-                else
-                {
-                    normalized = text + new string(' ', size - text.Length);
-                }
-                return normalized;
             }
-            catch (Exception)
-            {
-                return "Error";
-            }
+
+            string cleaned = sb.ToString().Normalize(NormalizationForm.FormC).Trim().ToUpperInvariant();
+            return string.Join(' ', cleaned.Split(' ', StringSplitOptions.RemoveEmptyEntries));
         }
 
-        public string NormalizeValue(string value)
+        public bool TryParseDecimal(string? rawValue, CultureInfo primaryCulture, out decimal result)
         {
-            string normalizedValue = value.Replace(".", ",")
-                                     .Replace("-", "");
-            return normalizedValue;
+            result = 0m;
+
+            if (string.IsNullOrWhiteSpace(rawValue))
+                return false;
+
+            string cleaned = rawValue
+                .Replace("R$", string.Empty, StringComparison.OrdinalIgnoreCase)
+                .Replace("\"", string.Empty)
+                .Replace(" ", string.Empty)
+                .Trim();
+
+            if (string.IsNullOrWhiteSpace(cleaned))
+                return false;
+
+            // Determina a cultura correta inspecionando os separadores presentes na string numérica
+            CultureInfo detectedCulture = DetectMonetaryCulture(cleaned, primaryCulture);
+
+            if (decimal.TryParse(cleaned, MonetaryStyles, detectedCulture, out result))
+            {
+                return true;
+            }
+
+            var fallbackCulture = detectedCulture.Name.Equals(PtBrCulture.Name, StringComparison.OrdinalIgnoreCase)
+                ? CultureInfo.InvariantCulture
+                : PtBrCulture;
+
+            return decimal.TryParse(cleaned, MonetaryStyles, fallbackCulture, out result);
         }
 
-        public decimal NormalizeToDecimal(string value)
+        private static CultureInfo DetectMonetaryCulture(string value, CultureInfo primaryCulture)
         {
-            if (decimal.TryParse(value.Replace(".", ",")
-                                      .Replace("-", ""), out decimal decimalValue))
+            // Remove sinais (+/-) nas extremidades apenas para medir a posição dos dígitos após o separador
+            string digitsPart = value.Trim('+', '-');
+
+            int lastComma = digitsPart.LastIndexOf(',');
+            int lastDot = digitsPart.LastIndexOf('.');
+
+            // Caso 1: contém ponto E vírgula -> o separador mais à direita é sempre o decimal
+            if (lastComma >= 0 && lastDot >= 0)
             {
-                return decimalValue;
+                return lastComma > lastDot ? PtBrCulture : CultureInfo.InvariantCulture;
             }
-            return 0.0m;
-        }
 
-        public decimal NormalizeStringToDecimal(string value)
-        {
-            // A InvariantCulture utiliza o ponto (.) como separador decimal, padrão em CSVs
-            var culture = System.Globalization.CultureInfo.InvariantCulture;
-
-            var style = System.Globalization.NumberStyles.AllowDecimalPoint |
-                        System.Globalization.NumberStyles.AllowThousands |
-                        System.Globalization.NumberStyles.AllowTrailingSign | // Permite sinal no fim
-                        System.Globalization.NumberStyles.AllowLeadingSign;   // Permite sinal no início
-
-            if (decimal.TryParse(value, style, culture, out decimal valorConvertido))
+            // Caso 2: contém apenas vírgula (ex.: "25,00", "-1250,50", "1,500")
+            if (lastComma >= 0)
             {
-                return valorConvertido; // Aqui o sinal negativo será preservado
-            }
-            else
-            {
-                return 0.0m;
-            }
-        }
+                int digitsAfterComma = digitsPart.Length - lastComma - 1;
+                // 1 ou 2 casas após a vírgula são inequivocamente centavos no formato brasileiro (pt-BR)
+                if (digitsAfterComma is 1 or 2)
+                    return PtBrCulture;
 
-        public string NormalizeDateTme(DateTime date)
-        {
-            return date.ToString("dd/MM/yyyy", new CultureInfo("pt-BR"));
+                return primaryCulture;
+            }
+
+            // Caso 3: contém apenas ponto (ex.: "25.00", "-1250.50", "1.500")
+            if (lastDot >= 0)
+            {
+                int digitsAfterDot = digitsPart.Length - lastDot - 1;
+                // 1 ou 2 casas após o ponto são inequivocamente centavos no formato internacional (Invariant)
+                if (digitsAfterDot is 1 or 2)
+                    return CultureInfo.InvariantCulture;
+
+                return primaryCulture;
+            }
+
+            return primaryCulture;
         }
     }
 }

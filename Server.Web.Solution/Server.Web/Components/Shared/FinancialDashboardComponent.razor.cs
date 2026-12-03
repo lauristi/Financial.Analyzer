@@ -1,5 +1,6 @@
-﻿using Microsoft.AspNetCore.Components;
-using Server.Web.Services.Models.GroupedModel;
+﻿using Financial.Analyzer.Contracts.Constants;
+using Financial.Analyzer.Contracts.Models;
+using Microsoft.AspNetCore.Components;
 
 namespace Server.Web.Components.Shared;
 
@@ -8,38 +9,46 @@ public partial class FinancialDashboardComponent : ComponentBase
     [Parameter]
     public List<FinancialDashboard> Data { get; set; } = new();
 
-    private string GetCardCssClass(string category)
+    [Parameter]
+    public List<SpendingData> Transactions { get; set; } = new();
+
+    protected decimal TotalCredits => Transactions.Where(x => x.Value > 0).Sum(x => x.Value);
+    protected decimal TotalDebits => Transactions.Where(x => x.Value < 0).Sum(x => Math.Abs(x.Value));
+    protected decimal NetBalance => TotalCredits - TotalDebits;
+
+    protected int PendingCount => Transactions.Count(x =>
+        string.IsNullOrWhiteSpace(x.Category) || x.Category == FinancialDomainConstants.PendingCategory);
+
+    protected int AiClassifiedCount => Transactions.Count(x => x.ProcessedByIA);
+
+    private decimal MaxAbsTotal => Data.Count > 0
+        ? Math.Max(1m, Data.Sum(x => Math.Abs(x.Total)))
+        : 1m;
+
+    protected double GetSharePercent(FinancialDashboard item)
     {
-        string cat = category?.ToUpper().Trim() ?? string.Empty;
+        if (MaxAbsTotal <= 0)
+            return 0;
 
-        if (cat == "CREDITO" || cat == "CRÉDITO")
-        {
-            return "card-green";
-        }
-
-        if (cat.Contains("MOVIMENTACAO INTERNA") || cat.Contains("MOVIMENTAÇÃO INTERNA") || cat.Contains("INTERNA"))
-        {
-            return "card-orange";
-        }
-
-        if (cat.Contains("RESGATE") || cat.Contains("SAQUE"))
-        {
-            return "card-red";
-        }
-
-        return "card-blue";
+        return (double)(Math.Abs(item.Total) / MaxAbsTotal * 100m);
     }
 
-    private string GetCategoryIcon(string category)
+    protected static string GetCategoryTone(FinancialDashboard item)
     {
-        string cat = category?.ToUpper().Trim() ?? string.Empty;
+        string cat = item.Category?.ToUpperInvariant().Trim() ?? string.Empty;
 
-        if (cat.Contains("CREDITO") || cat.Contains("CRÉDITO")) return "bi-plus-circle";
-        if (cat.Contains("INTERNA")) return "bi-arrow-left-right";
-        if (cat.Contains("RESGATE") || cat.Contains("SAQUE")) return "bi-cash-stack";
-        if (cat.Contains("MERCADO")) return "bi-cart4";
-        if (cat.Contains("FARMACIA") || cat.Contains("FARMÁCIA")) return "bi-capsule";
+        if (cat == FinancialDomainConstants.PendingCategory || cat == "SEM CATEGORIA")
+            return "tone-warning";
 
-        return "bi-dash-circle";
+        if (cat.Contains("CREDITO") || cat.Contains("CRÉDITO") || item.Total > 0)
+            return "tone-success";
+
+        if (cat.Contains("INTERNA"))
+            return "tone-amber";
+
+        if (cat.Contains("RESGATE") || cat.Contains("SAQUE"))
+            return "tone-danger";
+
+        return "tone-primary";
     }
 }

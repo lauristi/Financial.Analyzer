@@ -1,0 +1,160 @@
+@namespace Server.Web.Components.Shared
+@using Financial.Analyzer.Contracts.Constants
+
+<div class="d-flex flex-column gap-3">
+    @* 1. Resumo de Auditoria do Parsing CSV (Etapa 1) *@
+    @if (ImportAudit != null && ImportAudit.TotalFilesProcessed > 0)
+    {
+        <section class="fa-card">
+            <div class="fa-card-header">
+                <div>
+                    <h3 class="fa-card-title">Auditoria de Leitura dos Extratos CSV</h3>
+                    <p class="fa-card-subtitle">Conferência linha a linha de todos os arquivos processados</p>
+                </div>
+                <div class="d-flex flex-wrap gap-1">
+                    <span class="fa-badge fa-badge-neutral">@ImportAudit.TotalFilesProcessed arquivo(s)</span>
+                    <span class="fa-badge fa-badge-success">@ImportAudit.TotalTransactionsImported importados</span>
+                    <span class="fa-badge fa-badge-neutral">@ImportAudit.TotalIgnoredRows ignorados</span>
+                    @if (ImportAudit.TotalPossibleDuplicates > 0)
+                    {
+                        <span class="fa-badge fa-badge-warning">@ImportAudit.TotalPossibleDuplicates duplicata(s)</span>
+                    }
+                    @if (ImportAudit.TotalErrorRows > 0)
+                    {
+                        <span class="fa-badge fa-badge-danger">@ImportAudit.TotalErrorRows erro(s)</span>
+                    }
+                </div>
+            </div>
+
+            <div class="fa-card-body d-flex flex-column gap-2">
+                @foreach (var file in ImportAudit.FileSummaries)
+                {
+                    <div class="fa-audit-file">
+                        <div class="d-flex align-items-center justify-content-between flex-wrap gap-2">
+                            <div class="d-flex align-items-center gap-2">
+                                <span class="fw-semibold">@file.FileName</span>
+                                <span class="fa-badge @(file.IsSupported ? "fa-badge-primary" : "fa-badge-danger")">@file.DetectedBank</span>
+                            </div>
+                            <span class="text-muted small tabular-nums">
+                                @file.ImportedCount importadas • @file.IgnoredCount ignoradas • @file.Errors.Count erro(s)
+                            </span>
+                        </div>
+
+                        @if (file.Errors.Count > 0)
+                        {
+                            <ul class="fa-audit-errors mt-2 mb-0">
+                                @foreach (var err in file.Errors.Take(10))
+                                {
+                                    <li>
+                                        <strong>Linha @err.LineNumber:</strong> @err.Reason
+                                        @if (!string.IsNullOrWhiteSpace(err.RawContent))
+                                        {
+                                            <code class="ms-1">@err.RawContent</code>
+                                        }
+                                    </li>
+                                }
+                                @if (file.Errors.Count > 10)
+                                {
+                                    <li class="text-muted">... e mais @(file.Errors.Count - 10) ocorrência(s).</li>
+                                }
+                            </ul>
+                        }
+                    </div>
+                }
+            </div>
+        </section>
+    }
+
+    @* 2. Pré-visualização Filtrável das Transações *@
+    @if (Transactions != null && Transactions.Count > 0)
+    {
+        <section class="fa-card">
+            <div class="fa-card-header flex-wrap">
+                <div>
+                    <h3 class="fa-card-title">Pré-visualização dos Lançamentos</h3>
+                    <p class="fa-card-subtitle">Exibindo @FilteredTransactions.Count de @Transactions.Count registro(s)</p>
+                </div>
+
+                <div class="d-flex flex-wrap align-items-center gap-2">
+                    <div class="fa-tabs" role="tablist">
+                        <button type="button" class="fa-tab-btn @(ActiveFilter == "all" ? "active" : "")" @onclick='() => ActiveFilter = "all"'>
+                            Todos (@Transactions.Count)
+                        </button>
+                        <button type="button" class="fa-tab-btn @(ActiveFilter == "pending" ? "active" : "")" @onclick='() => ActiveFilter = "pending"'>
+                            Pendentes (@PendingCount)
+                        </button>
+                        <button type="button" class="fa-tab-btn @(ActiveFilter == "ai" ? "active" : "")" @onclick='() => ActiveFilter = "ai"'>
+                            IA (@AiCount)
+                        </button>
+                        @if (DuplicateCount > 0)
+                        {
+                            <button type="button" class="fa-tab-btn @(ActiveFilter == "dup" ? "active" : "")" @onclick='() => ActiveFilter = "dup"'>
+                                Duplicatas (@DuplicateCount)
+                            </button>
+                        }
+                    </div>
+
+                    <input type="search"
+                           class="form-control form-control-sm fa-search-input"
+                           placeholder="Buscar descrição ou categoria..."
+                           @bind="SearchTerm"
+                           @bind:event="oninput" />
+                </div>
+            </div>
+
+            <div class="fa-card-body p-0">
+                <div class="table-responsive fa-table-scroll">
+                    <table class="table table-sm fa-table mb-0">
+                        <thead>
+                            <tr>
+                                <th>Data</th>
+                                <th>Banco</th>
+                                <th>Descrição</th>
+                                <th>Categoria</th>
+                                <th>Origem / Confiança</th>
+                                <th class="text-end">Valor</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var item in FilteredTransactions)
+                            {
+                                bool isPending = string.IsNullOrWhiteSpace(item.Category) || item.Category == FinancialDomainConstants.PendingCategory;
+
+                                <tr class="@(item.IsPossibleDuplicate ? "fa-row-duplicate" : "")">
+                                    <td class="tabular-nums text-nowrap text-muted">@item.Date</td>
+                                    <td><span class="fa-badge fa-badge-neutral">@item.Bank</span></td>
+                                    <td>
+                                        <div class="fw-medium">@item.Subject</div>
+                                        @if (!string.IsNullOrWhiteSpace(item.IAExplanation))
+                                        {
+                                            <div class="fa-tx-note">@item.IAExplanation</div>
+                                        }
+                                    </td>
+                                    <td>
+                                        <span class="fa-badge @(isPending ? "fa-badge-warning" : "fa-badge-neutral")">
+                                            @(string.IsNullOrWhiteSpace(item.Category) ? FinancialDomainConstants.PendingCategory : item.Category)
+                                        </span>
+                                        @if (item.IsPossibleDuplicate)
+                                        {
+                                            <span class="fa-badge fa-badge-danger ms-1">Duplicata?</span>
+                                        }
+                                    </td>
+                                    <td class="small text-muted">
+                                        @item.SourceRule
+                                        @if (item.ProcessedByIA && item.ConfidenceLevel.HasValue)
+                                        {
+                                            <span class="ms-1 tabular-nums">(@item.ConfidenceLevel.Value.ToString("P0"))</span>
+                                        }
+                                    </td>
+                                    <td class="text-end tabular-nums fw-semibold text-nowrap @(item.Value >= 0 ? "fa-val-pos" : "fa-val-neg")">
+                                        @item.Value.ToString("C")
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </section>
+    }
+</div>

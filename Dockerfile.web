@@ -8,21 +8,24 @@ COPY ["Shared.Solution/Shared.Solution.sln", "Shared.Solution/"]
 
 # 2. Copia todos os arquivos .csproj preservando a estrutura de pastas
 COPY ["Server.Web.Solution/Server.Web/Server.Web.csproj", "Server.Web.Solution/Server.Web/"]
+COPY ["Financial.Analyzer.Contracts/Financial.Analyzer.Contracts.csproj", "Financial.Analyzer.Contracts/"]
 COPY ["Shared.Solution/Core.HttpHandleResults/Core.HttpHandleResults.csproj", "Shared.Solution/Core.HttpHandleResults/"]
-COPY ["Shared.Solution/Core.Ai.Agent/Core.Ai.Agent.csproj", "Shared.Solution/Core.Ai.Agent/"]
 
 # 3. Restaura as dependências
-RUN dotnet restore "Server.Web.Solution/Server.Web.Solution.sln"
+RUN dotnet restore "Server.Web.Solution/Server.Web/Server.Web.csproj"
 
-# 4. Copia o restante do código fonte e publica
+# 4. Copia o restante do código-fonte e publica
 COPY . .
 WORKDIR "/src/Server.Web.Solution/Server.Web"
 RUN dotnet publish "Server.Web.csproj" -c Release -o /app/publish /p:UseAppHost=false
 
-# Estágio de Runtime
-FROM mcr.microsoft.com/dotnet/aspnet:8.0
+# Estágio de Runtime (usuário não-root padrão das imagens oficiais .NET 8)
+FROM mcr.microsoft.com/dotnet/aspnet:8.0 AS final
 WORKDIR /app
 COPY --from=build /app/publish .
+RUN chown -R app:app /app
+
+USER app
 
 ENV ASPNETCORE_URLS=http://+:5021
 EXPOSE 5021

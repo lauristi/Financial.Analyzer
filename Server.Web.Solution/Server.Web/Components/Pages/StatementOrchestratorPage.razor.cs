@@ -1,8 +1,9 @@
-﻿using Microsoft.AspNetCore.Components;
+﻿using Financial.Analyzer.Contracts.Constants;
+using Financial.Analyzer.Contracts.Models;
+using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Forms;
 using Server.Web.Service.Interface;
 using Server.Web.Services.Interfaces;
-using Server.Web.Services.Models.GroupedModel;
 
 namespace Server.Web.Components.Pages;
 
@@ -12,139 +13,175 @@ public partial class StatementOrchestratorPage : ComponentBase
     [Inject] protected IFileService FileService { get; set; } = default!;
     [Inject] protected IAlertService AlertService { get; set; } = default!;
 
-    protected StatementResult statementResult { get; set; } = new();
+    protected StatementResponse StatementResult { get; set; } = new();
+    protected string ActiveTab { get; set; } = "main";
+    protected string ActiveResultTab { get; set; } = "consolidated";
 
-    private const long MaxFileSize = 20 * 1024 * 1024; // 20MB
+    // Switch "Análise por I.A. (Experimental)" inicia desligado por padrão (Off)
+    protected bool UseAiAnalysis { get; set; } = false;
 
-    #region Gerenciamento do TAB
+    protected bool HasAuditErrors => (StatementResult.ImportAudit?.TotalErrorRows ?? 0) > 0;
 
-    private string activeTab = "main"; // "main" ou "debug"
+    protected int AuditAttentionCount =>
+        (StatementResult.ImportAudit?.TotalErrorRows ?? 0) +
+        (StatementResult.ImportAudit?.TotalPossibleDuplicates ?? 0);
 
-    private void ChangeTab(string tabName)
-    {
-        activeTab = tabName;
-    }
+    protected void ChangeTab(string tabName) => ActiveTab = tabName;
 
-    #endregion Gerenciamento do TAB
-
-    #region Upload
+    protected void ChangeResultTab(string tabName) => ActiveResultTab = tabName;
 
     protected async Task ProcessStatementUpload(IReadOnlyList<IBrowserFile> files)
     {
-        if (files == null || !files.Any()) return;
+        if (files == null || files.Count == 0)
+            return;
 
         try
         {
-            // 1. Prepara o conteúdo para o envio
-            var content = await CreateMultipartContent(files, "files");
-            var result = await FinancialService.ProcessStatementAsync<StatementResult>(content);
+            using var content = await CreateMultipartContentAsync(files, "files");
+            var result = await FinancialService.ProcessStatementAsync(content, UseAiAnalysis);
 
-            // 3. Agora a variável 'result' existe e pode ser verificada
             if (result.IsSuccess && result.Value != null)
             {
-                UpdateDashboard(result.Value);
-                AlertService.NotifyChanged();
+                StatementResult = result.Value;
 
-                // Conversão do conteúdo para download
-                var fileBytes = Convert.FromBase64String(result.Value.FileBase64);
-                var fileName = Path.GetFileName(result.Value.FilePath);
+                await DownloadExcelIfPresentAsync(result.Value);
 
-                await FileService.DownloadFileByteAsync(fileName, fileBytes);
-                await AlertService.Show("Extrato processado com sucesso!", "alert-success");
+                string toastStyle = string.IsNullOrWhiteSpace(result.Value.AiFallbackReason)
+                    ? "toast-success"
+                    : "toast-warning";
+
+                await AlertService.Show(result.Message, toastStyle);
             }
             else
             {
-                // Caso o processamento retorne erros de negócio
-                await AlertService.Show(result, "alert-danger");
+                await AlertService.Show(result, "toast-danger");
             }
         }
         catch (Exception ex)
         {
-            // Captura falhas de comunicação ou erros inesperados
-            await AlertService.Show($"Erro crítico: {ex.Message}", "alert-danger");
-        }
-    }
-
-    protected async Task ProcessExpenseUpload(IReadOnlyList<IBrowserFile> files)
-    {
-        if (files == null || !files.Any()) return;
-
-        try
-        {
-            var content = await CreateMultipartContent(files, "file");
-            var result = await FinancialService.UploadExpensesAsync<string>(content);
-
-            if (result.IsSuccess)
-            {
-                // Coesão máxima: a mensagem exibida é a que o Back-end enviou dentro do envelope
-                await AlertService.Show(result.Message, "alert-success");
-            }
-            else
-            {
-                await AlertService.Show(result.Message ?? "Erro ao processar", "alert-danger");
-            }
-        }
-        catch (Exception ex)
-        {
-            await AlertService.Show($"Erro no envio: {ex.Message}", "alert-danger");
+            await AlertService.Show($"Erro ao processar extratos: {ex.Message}", "toast-danger");
         }
     }
 
     protected async Task ProcessExcelUpload(IReadOnlyList<IBrowserFile> files)
     {
-        if (files == null || !files.Any()) return;
+        if (files == null || files.Count == 0)
+            return;
 
         try
         {
-            var content = await CreateMultipartContent(files, "file");
-            var result = await FinancialService.UploadExcelAsync<StatementResult>(content);
+            using var content = await CreateMultipartContentAsync(files, "file");
+            var result = await FinancialService.UploadExcelAsync(content);
 
-            // 3. Agora a variável 'result' existe e pode ser verificada
             if (result.IsSuccess && result.Value != null)
             {
-                UpdateDashboard(result.Value);
+                StatementResult = result.Value;
 
-                // Conversão do conteúdo para download
-                var fileBytes = Convert.FromBase64String(result.Value.FileBase64);
-                var fileName = Path.GetFileName(result.Value.FilePath);
-
-                await FileService.DownloadFileByteAsync(fileName, fileBytes);
-                await AlertService.Show("Extrato processado com sucesso!", "alert-success");
+                await DownloadExcelIfPresentAsync(result.Value);
+                await AlertService.Show(result.Message, "toast-success");
             }
             else
             {
-                // Caso o processamento retorne erros de negócio
-                await AlertService.Show(result, "alert-danger");
+                await AlertService.Show(result, "toast-danger");
             }
         }
         catch (Exception ex)
         {
-            await AlertService.Show($"Erro no envio: {ex.Message}", "alert-danger");
+            await AlertService.Show($"Erro ao processar pré-planilha: {ex.Message}", "toast-danger");
         }
     }
 
-    private async Task<MultipartFormDataContent> CreateMultipartContent(IReadOnlyList<IBrowserFile> files, string name)
+    protected async Task ProcessExpenseUpload(IReadOnlyList<IBrowserFile> files)
+    {
+        if (files == null || files.Count == 0)
+            return;
+
+        try
+        {
+            using var content = await CreateMultipartContentAsync(files, "file");
+            var result = await FinancialService.UploadExpensesAsync(content);
+
+            if (result.IsSuccess)
+            {
+                await AlertService.Show(result.Message, "toast-success");
+            }
+            else
+            {
+                await AlertService.Show(result, "toast-danger");
+            }
+        }
+        catch (Exception ex)
+        {
+            await AlertService.Show($"Erro no envio do catálogo: {ex.Message}", "toast-danger");
+        }
+    }
+
+    protected async Task DownloadExpensesAsync()
+    {
+        try
+        {
+            AlertService.ShowLoading($"Baixando {FinancialDomainConstants.DefaultExpensesFileName}...");
+            var result = await FinancialService.DownloadExpensesAsync();
+
+            if (result.IsSuccess && result.Value is { Length: > 0 })
+            {
+                await FileService.DownloadFileByteAsync(FinancialDomainConstants.DefaultExpensesFileName, result.Value);
+                await AlertService.Show($"{FinancialDomainConstants.DefaultExpensesFileName} baixado com sucesso.", "toast-success");
+            }
+            else
+            {
+                await AlertService.Show(result, "toast-warning");
+            }
+        }
+        catch (Exception ex)
+        {
+            await AlertService.Show($"Erro ao baixar despesas: {ex.Message}", "toast-danger");
+        }
+    }
+
+    protected async Task RedownloadLastReportAsync()
+    {
+        if (!string.IsNullOrWhiteSpace(StatementResult.FileBase64))
+        {
+            await DownloadExcelIfPresentAsync(StatementResult);
+        }
+    }
+
+    private async Task DownloadExcelIfPresentAsync(StatementResponse data)
+    {
+        if (string.IsNullOrWhiteSpace(data.FileBase64))
+            return;
+
+        byte[] fileBytes = Convert.FromBase64String(data.FileBase64);
+        string fileName = !string.IsNullOrWhiteSpace(data.FileName)
+            ? data.FileName
+            : Path.GetFileName(data.FilePath);
+
+        if (string.IsNullOrWhiteSpace(fileName))
+        {
+            fileName = "extrato.xlsx";
+        }
+
+        await FileService.DownloadFileByteAsync(fileName, fileBytes);
+    }
+
+    private static async Task<MultipartFormDataContent> CreateMultipartContentAsync(
+        IReadOnlyList<IBrowserFile> files,
+        string fieldName)
     {
         var content = new MultipartFormDataContent();
+
         foreach (var file in files)
         {
             var ms = new MemoryStream();
-            await file.OpenReadStream(MaxFileSize).CopyToAsync(ms);
+            await using var readStream = file.OpenReadStream(FinancialDomainConstants.MaxUploadFileSizeBytes);
+            await readStream.CopyToAsync(ms);
             ms.Position = 0;
-            content.Add(new StreamContent(ms), name, file.Name);
+
+            // StreamContent assume o descarte de 'ms' quando o MultipartFormDataContent é descartado
+            content.Add(new StreamContent(ms), fieldName, file.Name);
         }
+
         return content;
     }
-
-    #endregion Upload
-
-    #region Dashboard
-
-    private void UpdateDashboard(StatementResult data)
-    {
-        // Atualiza a variável que está vinculada ao componente visual no HTML
-        this.statementResult = data;
-    }
-
-    #endregion Dashboard
 }

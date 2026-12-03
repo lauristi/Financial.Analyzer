@@ -4,24 +4,18 @@ namespace Server.Web.Services.Interfaces
 {
     public interface IAlertService
     {
-        // Contrato para os dados que a UI vai consumir
+        string Title { get; }
         string Message { get; }
-
+        string? TraceId { get; }
         string CssClass { get; }
         bool IsVisible { get; }
+        bool IsLoading { get; }
 
-        // Contrato para o evento de notificação
         event Action? OnChange;
 
-        // Contrato para a ação de exibir o alerta
         Task Show<T>(GenericResponseEnvelope<T> result, string css);
-
-        Task Show(string message, string css);
-
+        Task Show(string message, string css, string? title = null, int durationMs = 4500);
         void ShowLoading(string message);
-
-        void NotifyChanged();
-
         void Hide();
     }
 }

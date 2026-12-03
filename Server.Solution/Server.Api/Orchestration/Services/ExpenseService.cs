@@ -1,36 +1,49 @@
-﻿using OfficeOpenXml;
+﻿using Financial.Analyzer.Contracts.Constants;
+using OfficeOpenXml;
+using Server.Api.Constants;
 using Server.Api.Models;
 using Server.Api.Services.Interfaces;
 
 namespace Server.Api.Services
 {
+    /// <summary>
+    /// Gerencia o catálogo local de despesas conhecidas (Archives/expenses.xlsx).
+    /// Utiliza bloqueio assíncrono (<see cref="SemaphoreSlim"/>) e escrita atômica via arquivo temporário
+    /// para evitar corrupção em acessos simultâneos sem exigir banco de dados.
+    /// </summary>
     public class ExpenseService : IExpenseService
     {
+        // Semáforo estático protege o mesmo arquivo físico entre requisições concorrentes
+        private static readonly SemaphoreSlim FileLock = new(1, 1);
+
         private readonly string _filePath;
 
         public ExpenseService(string appRootPath)
         {
-            // Aponta diretamente para a pasta Archives/expenses.xlsx
-            _filePath = Path.Combine(appRootPath, "Archives", "expenses.xlsx");
+            _filePath = Path.Combine(
+                appRootPath,
+                ExcelLayoutConstants.ArchivesFolderName,
+                FinancialDomainConstants.DefaultExpensesFileName);
         }
 
-        public async Task<List<Expense>> GetAll()
+        public async Task<List<Expense>> GetAllAsync(CancellationToken cancellationToken = default)
         {
-            var expenses = new List<Expense>();
-
-            if (!File.Exists(_filePath))
+            await FileLock.WaitAsync(cancellationToken);
+            try
             {
-                return expenses;
-            }
+                var expenses = new List<Expense>();
 
-            FileInfo fileInfo = new FileInfo(_filePath);
-            
-            using (var package = new ExcelPackage(fileInfo))
-            {
-                await package.LoadAsync(fileInfo);
+                if (!File.Exists(_filePath))
+                    return expenses;
+
+                // Lê os bytes uma única vez para memória, evitando travar o arquivo em disco
+                byte[] fileBytes = await File.ReadAllBytesAsync(_filePath, cancellationToken);
+                using var stream = new MemoryStream(fileBytes);
+                using var package = new ExcelPackage(stream);
+
                 var worksheet = package.Workbook.Worksheets.FirstOrDefault();
-
-                if (worksheet == null) return expenses;
+                if (worksheet == null)
+                    return expenses;
 
                 int rowCount = worksheet.Dimension?.Rows ?? 0;
 
@@ -40,7 +53,8 @@ namespace Server.Api.Services
                     string? group = worksheet.Cells[row, 2].Value?.ToString()?.Trim();
                     string? subGroup = worksheet.Cells[row, 3].Value?.ToString()?.Trim();
 
-                    if (string.IsNullOrWhiteSpace(origin)) continue;
+                    if (string.IsNullOrWhiteSpace(origin))
+                        continue;
 
                     expenses.Add(new Expense
                     {
@@ -49,24 +63,69 @@ namespace Server.Api.Services
                         SubGroup = subGroup ?? string.Empty
                     });
                 }
-            }
 
-            return expenses;
+                return expenses;
+            }
+            finally
+            {
+                FileLock.Release();
+            }
         }
 
-        public async Task SaveFileAsync(IFormFile file)
+        public async Task SaveFileAsync(UploadedFileContent file, CancellationToken cancellationToken = default)
         {
-            if (file == null || file.Length == 0) return;
+            if (file?.Content == null)
+                return;
 
-            var directory = Path.GetDirectoryName(_filePath);
-            if (!string.IsNullOrEmpty(directory) && !Directory.Exists(directory))
+            await FileLock.WaitAsync(cancellationToken);
+            try
             {
-                Directory.CreateDirectory(directory);
+                var directory = Path.GetDirectoryName(_filePath);
+                if (!string.IsNullOrEmpty(directory) && !Directory.Exists(directory))
+                {
+                    Directory.CreateDirectory(directory);
+                }
+
+                // Escrita atômica: grava primeiro em .tmp e substitui o destino somente após sucesso total
+                string tempFilePath = $"{_filePath}.{Guid.NewGuid():N}.tmp";
+
+                try
+                {
+                    if (file.Content.CanSeek)
+                        file.Content.Position = 0;
+
+                    await using (var targetStream = new FileStream(tempFilePath, FileMode.Create, FileAccess.Write, FileShare.None))
+                    {
+                        await file.Content.CopyToAsync(targetStream, cancellationToken);
+                    }
+
+                    File.Move(tempFilePath, _filePath, overwrite: true);
+                }
+                finally
+                {
+                    if (File.Exists(tempFilePath))
+                        File.Delete(tempFilePath);
+                }
             }
-
-            using (var stream = new FileStream(_filePath, FileMode.Create))
+            finally
             {
-                await file.CopyToAsync(stream);
+                FileLock.Release();
+            }
+        }
+
+        public async Task<byte[]?> GetRawFileAsync(CancellationToken cancellationToken = default)
+        {
+            await FileLock.WaitAsync(cancellationToken);
+            try
+            {
+                if (!File.Exists(_filePath))
+                    return null;
+
+                return await File.ReadAllBytesAsync(_filePath, cancellationToken);
+            }
+            finally
+            {
+                FileLock.Release();
             }
         }
     }

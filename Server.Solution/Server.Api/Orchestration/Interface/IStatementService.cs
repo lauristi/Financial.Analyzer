@@ -1,16 +1,16 @@
-﻿using Microsoft.AspNetCore.Http;
+﻿using Financial.Analyzer.Contracts.Models;
 using Server.Api.Models;
 
 namespace Server.Api.Orchestration.Interface
 {
+    /// <summary>
+    /// Processa múltiplos arquivos CSV bancários selecionando o parser apropriado pelo cabeçalho
+    /// e devolve a lista unificada de transações juntamente com o relatório de auditoria.
+    /// </summary>
     public interface IStatementService
     {
-        /// <summary>
-        /// Processa uma lista de arquivos de extrato, identifica o banco de origem
-        /// e retorna uma lista unificada de transações.
-        /// </summary>
-        /// <param name="files">Lista de arquivos enviados via multipart/form-data</param>
-        /// <returns>Uma lista padronizada de objetos TransactionModel</returns>
-        Task<List<TransactionModel>> ProcessCsvFilesAsync(List<IFormFile> files);
+        Task<(List<TransactionModel> Transactions, CsvImportAudit Audit)> ProcessCsvFilesAsync(
+            IReadOnlyList<UploadedFileContent> files,
+            CancellationToken cancellationToken = default);
     }
 }

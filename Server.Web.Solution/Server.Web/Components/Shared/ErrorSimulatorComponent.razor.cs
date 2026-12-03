@@ -1,35 +1,43 @@
-﻿using Microsoft.AspNetCore.Components;
+﻿using Financial.Analyzer.Contracts.Constants;
+using Microsoft.AspNetCore.Components;
+using System.Text.Json;
 
 namespace Server.Web.Components.Shared;
 
 public partial class ErrorSimulatorComponent : ComponentBase
 {
     [Inject]
-    protected HttpClient Http { get; set; }
+    protected IHttpClientFactory HttpClientFactory { get; set; } = default!;
 
     protected string ResponseJson { get; set; } = string.Empty;
-    protected string LastStatusCode { get; set; } = "---";
+    protected string LastStatusCode { get; set; } = string.Empty;
 
-    protected async Task CallEndpoint(string endpoint)
+    protected async Task CallEndpointAsync(string endpoint)
     {
-        ResponseJson = "Aguardando resposta do servidor...";
+        ResponseJson = "Consultando endpoint de diagnóstico...";
 
         try
         {
-            // Realiza a chamada manual para capturar o HttpResponseMessage completo
-            var response = await Http.GetAsync($"api/ErrorTest/{endpoint}");
+            var client = HttpClientFactory.CreateClient("FinancialApi");
+            using var response = await client.GetAsync($"{ApiRoutes.ErrorSimulator.Base}/{endpoint}");
 
             LastStatusCode = $"{(int)response.StatusCode} {response.StatusCode}";
+            string rawContent = await response.Content.ReadAsStringAsync();
 
-            // Captura o corpo da resposta (JSON do Middleware)
-            var content = await response.Content.ReadAsStringAsync();
-
-            // Atribui o conteúdo bruto para exibição no componente
-            ResponseJson = content;
+            // Formata o JSON para facilitar a inspeção visual durante estudos e debug
+            try
+            {
+                using var doc = JsonDocument.Parse(rawContent);
+                ResponseJson = JsonSerializer.Serialize(doc, new JsonSerializerOptions { WriteIndented = true });
+            }
+            catch
+            {
+                ResponseJson = rawContent;
+            }
         }
         catch (HttpRequestException ex)
         {
-            ResponseJson = $"Erro de requisição: {ex.Message}";
+            ResponseJson = $"Erro de conexão com a API: {ex.Message}";
             LastStatusCode = "Falha de Conexão";
         }
         catch (Exception ex)

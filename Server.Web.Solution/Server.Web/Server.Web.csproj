@@ -7,23 +7,8 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <Compile Remove="Components\Pages\BankStatementPage.razor.cs" />
-    <Compile Remove="Components\Shared\CsvUploadComponent.razor.cs" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <Content Remove="Components\Pages\BankStatementPage.razor" />
-    <Content Remove="Components\Pages\Home.razor" />
-    <Content Remove="Components\Shared\CsvUploadComponent.razor" />
-    <Content Remove="wwwroot\javascript\downloadService.js" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <None Remove="Components\Shared\MultiPartComponent.old" />
-    <None Remove="Components\Shared\SpendingComponent.old" />
     <None Remove="Jenkinsfile" />
   </ItemGroup>
- 
 
   <ItemGroup>
     <PackageReference Include="Blazored.LocalStorage" Version="4.5.0" />
@@ -31,21 +16,13 @@
     <PackageReference Include="NLog" Version="6.1.3" />
     <PackageReference Include="NLog.Extensions.Logging" Version="6.1.3" />
   </ItemGroup>
- 
 
   <ItemGroup>
+    <ProjectReference Include="..\..\Financial.Analyzer.Contracts\Financial.Analyzer.Contracts.csproj" />
     <ProjectReference Include="..\..\Shared.Solution\Core.HttpHandleResults\Core.HttpHandleResults.csproj" />
   </ItemGroup>
 
   <ItemGroup>
-    <Content Update="wwwroot\bootstrap.min.css">
-      <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
-      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
-    </Content>
-    <Content Update="wwwroot\bootstrap.min.css.map">
-      <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
-      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
-    </Content>
     <Content Update="wwwroot\bootstrap\bootstrap.min.css">
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
     </Content>

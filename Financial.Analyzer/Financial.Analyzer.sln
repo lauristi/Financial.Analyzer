@@ -16,6 +16,7 @@ EndProject
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "DevOps", "DevOps", "{8EC462FD-D22E-90A8-E5CE-7E832BA40C5D}"
 	ProjectSection(SolutionItems) = preProject
 		..\.dockerignore = ..\.dockerignore
+		..\.env.example = ..\.env.example
 		..\.gitignore = ..\.gitignore
 		..\Dockerfile = ..\Dockerfile
 		..\Dockerfile.web = ..\Dockerfile.web
@@ -25,6 +26,10 @@ EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Core.Ai.Agent", "..\Shared.Solution\Core.Ai.Agent\Core.Ai.Agent.csproj", "{36DB5F34-1758-C550-9EFD-CD70C1AB9E28}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Core.HttpHandleResults", "..\Shared.Solution\Core.HttpHandleResults\Core.HttpHandleResults.csproj", "{17AD4FE6-83A0-C23B-C0B6-A0064FEE6CF0}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Financial.Analyzer.Contracts", "..\Financial.Analyzer.Contracts\Financial.Analyzer.Contracts.csproj", "{8F3B91D2-4A10-4D62-9B8E-3C512E74A901}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Financial.Analyzer.Tests", "..\Financial.Analyzer.Tests\Financial.Analyzer.Tests.csproj", "{A2C4E890-7B12-4F55-8D31-91E6A4C2B710}"
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
@@ -48,6 +53,14 @@ Global
 		{17AD4FE6-83A0-C23B-C0B6-A0064FEE6CF0}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{17AD4FE6-83A0-C23B-C0B6-A0064FEE6CF0}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{17AD4FE6-83A0-C23B-C0B6-A0064FEE6CF0}.Release|Any CPU.Build.0 = Release|Any CPU
+		{8F3B91D2-4A10-4D62-9B8E-3C512E74A901}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{8F3B91D2-4A10-4D62-9B8E-3C512E74A901}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{8F3B91D2-4A10-4D62-9B8E-3C512E74A901}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{8F3B91D2-4A10-4D62-9B8E-3C512E74A901}.Release|Any CPU.Build.0 = Release|Any CPU
+		{A2C4E890-7B12-4F55-8D31-91E6A4C2B710}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{A2C4E890-7B12-4F55-8D31-91E6A4C2B710}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{A2C4E890-7B12-4F55-8D31-91E6A4C2B710}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{A2C4E890-7B12-4F55-8D31-91E6A4C2B710}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -57,6 +70,7 @@ Global
 		{58C9C98C-7614-3F8A-7BBE-EE44A121D584} = {59413498-4DFC-452F-B42D-8CC603DD61D5}
 		{36DB5F34-1758-C550-9EFD-CD70C1AB9E28} = {DF2314A6-0B5D-4548-9C16-E18744FB9180}
 		{17AD4FE6-83A0-C23B-C0B6-A0064FEE6CF0} = {DF2314A6-0B5D-4548-9C16-E18744FB9180}
+		{8F3B91D2-4A10-4D62-9B8E-3C512E74A901} = {DF2314A6-0B5D-4548-9C16-E18744FB9180}
 	EndGlobalSection
 	GlobalSection(ExtensibilityGlobals) = postSolution
 		SolutionGuid = {D6A3B245-FA40-4428-BEB5-C15C9A7B4CE4}

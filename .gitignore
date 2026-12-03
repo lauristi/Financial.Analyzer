@@ -1,7 +1,7 @@
 ## --- Visual Studio & IDEs ---
-.vs/
-[Bb]in/
-[Oo]bj/
+**/.vs/
+**/[Bb]in/
+**/[Oo]bj/
 *.suo
 *.user
 *.userosscache
@@ -9,30 +9,39 @@
 .vscode/
 
 ## --- .NET Core / .NET 8 ---
-# Arquivos de restauração e builds temporários
 project.lock.json
 project.fragment.lock.json
 artifacts/
 TestResults/
 
 ## --- Publish Output ---
-# Pasta de saída do comando 'dotnet publish'
-publish/
-[Pp]ublish/
+**/[Pp]ublish/
 
 ## --- Docker & CI/CD ---
-# Impede que logs do Jenkins ou arquivos temporários do Docker subam para o Git
 *.log
-.dockerignore
-# Nota: O Dockerfile e Jenkinsfile DEVEM ser rastreados, por isso não entram aqui.
+# Nota: .dockerignore, Dockerfile e Jenkinsfile DEVEM ser versionados.
 
-## --- Configuration & Secrets ---
-# Proteção de segredos e configurações locais
+## --- Configuration, Secrets & Environment ---
+.env
+.env.*
+!.env.example
 **/appsettings.Secrets.json
 **/appsettings.Development.json
-# Se você usar segredos do usuário do .NET (UserSecrets)
+**/appsettings.Production.json
+**/appsettings.Local.json
 secrets.json
-.env
+
+## --- Dados Financeiros Pessoais (Extratos e Regras) ---
+**/Archives/*.xlsx
+**/Archives/*.xls
+**/Archives/*.csv
+!**/Archives/.gitkeep
+
+## --- Dumps de Contexto IA e Auxiliares Locais ---
+Context_IA/
+Contexto_Projeto_Gemini.txt
+estrutura.txt
+git
 
 ## --- OS Generated Files ---
 .DS_Store

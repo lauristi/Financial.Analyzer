@@ -10,19 +10,16 @@ public partial class UXMessageComponent : ComponentBase, IDisposable
 
     protected override void OnInitialized()
     {
-        // Subscreve ao evento utilizando um mediador que garante a atualização da UI
-        AlertService.OnChange += NotifyStateChanged;
+        AlertService.OnChange += HandleStateChanged;
     }
 
-    private async void NotifyStateChanged()
+    private void HandleStateChanged()
     {
-        // O InvokeAsync é fundamental para garantir que a re-renderização
-        // ocorra na thread correta da interface.
-        await InvokeAsync(StateHasChanged);
+        _ = InvokeAsync(StateHasChanged);
     }
 
     public void Dispose()
     {
-        AlertService.OnChange -= NotifyStateChanged;
+        AlertService.OnChange -= HandleStateChanged;
     }
 }

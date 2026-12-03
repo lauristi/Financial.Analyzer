@@ -1,9 +1,27 @@
 ﻿@namespace Server.Web.Components.Shared
-@using Server.Web.Services.Implementations
 
 @if (AlertService.IsVisible)
 {
-    <div class="alert @AlertService.CssClass" role="alert">
-        @AlertService.Message
+    <div class="fa-toast-wrapper" role="status" aria-live="polite">
+        <div class="fa-toast @AlertService.CssClass">
+            <div class="fa-toast-content">
+                <div class="fa-toast-header">
+                    @if (AlertService.IsLoading)
+                    {
+                        <span class="spinner-border spinner-border-sm me-2" aria-hidden="true"></span>
+                    }
+                    <strong class="fa-toast-title">@AlertService.Title</strong>
+                </div>
+                <p class="fa-toast-message">@AlertService.Message</p>
+                @if (!string.IsNullOrWhiteSpace(AlertService.TraceId))
+                {
+                    <div class="fa-toast-trace">TraceId: <code>@AlertService.TraceId</code></div>
+                }
+            </div>
+            @if (!AlertService.IsLoading)
+            {
+                <button type="button" class="fa-toast-close" @onclick="AlertService.Hide" aria-label="Fechar aviso">✕</button>
+            }
+        </div>
     </div>
 }

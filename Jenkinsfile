@@ -7,35 +7,42 @@ pipeline {
         PROJECT_LABEL = 'financial-analyzer'
         API_PORT = '5020'
         WEB_PORT = '5021'
+        DOCKER_NETWORK = 'proxy_network'
         DATA_PATH = '/mnt/docker-data/Apps/FinancialAnalyzer'
+        // UID/GID padrão do usuário não-root "app" na imagem oficial mcr.microsoft.com/dotnet/aspnet:8.0
+        DOTNET_APP_UID = '1654'
     }
 
     stages {
         stage('01- Checkout') {
             steps {
                 checkout scm
-                sh 'git submodule update --init --recursive'
             }
         }
 
         stage('02- Build & Deploy API') {
             steps {
                 script {
-                    // 1. Garante que as pastas de persistência no Host do Linux existam
-                    sh "mkdir -p ${DATA_PATH}/Archives"
+                    // 1. Garante a pasta de persistência no Host Linux com permissão de escrita para o usuário não-root do container (UID 1654)
+                    sh """
+                        mkdir -p ${DATA_PATH}/Archives
+                        chown -R ${DOTNET_APP_UID}:${DOTNET_APP_UID} ${DATA_PATH}/Archives || chmod 775 ${DATA_PATH}/Archives
+                    """
 
-                    // 2. Build da imagem da API
+                    // 2. Build da imagem da API (inclui Financial.Analyzer.Contracts e Shared.Solution)
                     sh "docker build --no-cache -t ${API_NAME}:latest -f Dockerfile ."
-                    
+
                     // 3. Parada e remoção segura do container anterior
                     sh "docker stop ${API_NAME} || true && docker rm ${API_NAME} || true"
-                    
-                    // 4. Execução do novo container com os volumes corretos
+
+                    // 4. Execução do container com volume persistente de Archives e segredos somente leitura
                     sh """
                         docker run -d \
                         --name ${API_NAME} \
-                        --network proxy_network \
+                        --network ${DOCKER_NETWORK} \
                         --label "com.docker.compose.project=${env.PROJECT_LABEL}" \
+                        -e ASPNETCORE_ENVIRONMENT=Production \
+                        -e ConnectionSettings__BindPort=${API_PORT} \
                         -p ${API_PORT}:${API_PORT} \
                         -v ${DATA_PATH}/Archives:/app/Archives \
                         -v ${DATA_PATH}/appsettings.Secrets.json:/app/appsettings.Secrets.json:ro \
@@ -49,18 +56,21 @@ pipeline {
         stage('03- Build & Deploy Web') {
             steps {
                 script {
-                    // Build da imagem do Frontend
+                    // 1. Build da imagem do Frontend Blazor
                     sh "docker build --no-cache -t ${WEB_NAME}:latest -f Dockerfile.web ."
-                    
-                    // Parada e remoção do container anterior
+
+                    // 2. Parada e remoção segura do container anterior
                     sh "docker stop ${WEB_NAME} || true && docker rm ${WEB_NAME} || true"
-                    
-                    // Execução do container Web
+
+                    // 3. Execução do container Web apontando para a API pelo DNS interno da rede Docker
                     sh """
                         docker run -d \
                         --name ${WEB_NAME} \
-                        --network proxy_network \
+                        --network ${DOCKER_NETWORK} \
                         --label "com.docker.compose.project=${env.PROJECT_LABEL}" \
+                        -e ASPNETCORE_ENVIRONMENT=Production \
+                        -e ConnectionSettings__ApiBaseAddress=http://${API_NAME}:${API_PORT} \
+                        -e ConnectionSettings__BindPort=${WEB_PORT} \
                         -p ${WEB_PORT}:${WEB_PORT} \
                         --restart unless-stopped \
                         ${WEB_NAME}:latest
@@ -75,7 +85,7 @@ pipeline {
             cleanWs()
         }
         success {
-            echo "Deploy da stack Financial Analyzer realizado com sucesso, Hal."
+            echo "Deploy da stack Financial Analyzer realizado com sucesso."
         }
         failure {
             echo "Falha no deploy da esteira Jenkins. Verifique os logs do Docker."

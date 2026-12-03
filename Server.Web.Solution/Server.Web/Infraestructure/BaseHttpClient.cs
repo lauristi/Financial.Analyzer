@@ -1,9 +1,20 @@
 ﻿using Core.HttpHandleResults.Responses;
+using System.Text.Json;
 
 namespace Server.Web.Infrastructure
 {
+    /// <summary>
+    /// Classe base para clientes HTTP tipados do Front-end.
+    /// Desserializa de maneira uniforme o contrato único <see cref="GenericResponseEnvelope{T}"/>
+    /// (incluindo <see cref="GenericApiErrorResponse"/> em ErrorDetails para códigos 4xx e 500).
+    /// </summary>
     public abstract class BaseHttpClient
     {
+        private static readonly JsonSerializerOptions JsonOptions = new()
+        {
+            PropertyNameCaseInsensitive = true
+        };
+
         protected readonly HttpClient _http;
 
         protected BaseHttpClient(HttpClient http)
@@ -11,33 +22,45 @@ namespace Server.Web.Infrastructure
             _http = http;
         }
 
-        /// <summary>
-        /// Processa a resposta da API esperando sempre um GenericResponseEnvelope padronizado.
-        /// </summary>
         protected async Task<GenericResponseEnvelope<T>> HandleResponse<T>(HttpResponseMessage response)
         {
             try
             {
-                // Se a resposta for sucesso (200-299), lemos o envelope completo do Back-end.
-                // O T aqui representa o tipo do campo 'Value' dentro do envelope.
-                if (response.IsSuccessStatusCode)
+                string rawBody = await response.Content.ReadAsStringAsync();
+
+                if (string.IsNullOrWhiteSpace(rawBody))
                 {
-                    var envelope = await response.Content.ReadFromJsonAsync<GenericResponseEnvelope<T>>();
-                    return envelope ?? GenericResponseEnvelope<T>.Failure("O servidor retornou um corpo vazio.");
+                    return GenericResponseEnvelope<T>.Failure(
+                        message: $"O servidor retornou uma resposta vazia (HTTP {(int)response.StatusCode}).",
+                        errorCode: $"HTTP_{(int)response.StatusCode}");
                 }
 
-                // Se houver erro de negócio ou exceção tratada (ex: 400, 404, 500),
-                // o Back-end também enviará um GenericResponseEnvelope<T> preenchido com as falhas.
-                var errorEnvelope = await response.Content.ReadFromJsonAsync<GenericResponseEnvelope<T>>();
-                return errorEnvelope ?? GenericResponseEnvelope<T>.Failure("Erro desconhecido ao processar a requisição.");
+                // Tanto 2xx quanto 4xx/500 retornam GenericResponseEnvelope<T> (com ErrorDetails em falhas)
+                var envelope = JsonSerializer.Deserialize<GenericResponseEnvelope<T>>(rawBody, JsonOptions);
+
+                if (envelope != null)
+                {
+                    return envelope;
+                }
+
+                return GenericResponseEnvelope<T>.Failure(
+                    message: $"Não foi possível interpretar a resposta do servidor (HTTP {(int)response.StatusCode}).",
+                    errorCode: "INVALID_ENVELOPE");
+            }
+            catch (JsonException jsonEx)
+            {
+                // Fallback para respostas não-JSON (ex.: página HTML de erro 502/504 de proxy Nginx)
+                return GenericResponseEnvelope<T>.Failure(
+                    message: $"Resposta inesperada do servidor (HTTP {(int)response.StatusCode}).",
+                    errorCode: "NON_JSON_RESPONSE",
+                    technicalDetail: jsonEx.Message);
             }
             catch (Exception ex)
             {
-                // Fallback para falhas críticas de infraestrutura (ex: JSON malformado ou timeout)
                 return GenericResponseEnvelope<T>.Failure(
-                    $"Erro de comunicação: {ex.Message}",
-                    "HTTP_COMMUNICATION_ERROR"
-                );
+                    message: $"Erro de comunicação com a API: {ex.Message}",
+                    errorCode: "HTTP_COMMUNICATION_ERROR",
+                    technicalDetail: ex.ToString());
             }
         }
     }

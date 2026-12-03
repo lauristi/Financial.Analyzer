@@ -1,35 +1,47 @@
 ﻿@inherits LayoutComponentBase
 
-<div class="page">
-    <main>
-        @* TOP *@
-         <nav class="text-light navbar fixed-top navbar-dark bg-dark">
-             <div class="row">
-                <div class="col-2 text-left ml-4">
-                    <img src="/image/Titulo.png" alt="imagem">
+<div class="fa-shell">
+    <header class="fa-topbar">
+        <div class="container-xl fa-topbar-inner">
+            <div class="fa-brand">
+                <div class="fa-brand-mark" aria-hidden="true">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M3 3v18h18" />
+                        <path d="m19 9-5 5-4-4-3 3" />
+                    </svg>
                 </div>
-             </div>
-        </nav>
-                
-        <article id="master-article" class="mt-5 content px-4">
-            @Body
-        </article>
-        
-        @* FOOTER *@
-        <nav class="text-light navbar fixed-bottom navbar-dark bg-dark">
-
-            <div class="row">
-                <div class="col-25 text-left">
-                    <label class="label"> © 2024 Copyright: <a class="class=" text-light text-reset fw-bold" href="http://linkedin.com/in/lauristi/ ">LaurisTI</a></label>
+                <div>
+                    <span class="fa-brand-name">Financial Analyzer</span>
+                    <span class="fa-brand-tag">Extratos CSV &amp; Categorização</span>
                 </div>
             </div>
-        </nav> 
 
+            <div class="fa-topbar-meta">
+                <span class="fa-badge fa-badge-neutral">.NET 8</span>
+                <span class="fa-badge fa-badge-primary">v2.0</span>
+            </div>
+        </div>
+    </header>
+
+    <main class="fa-main">
+        <div class="container-xl">
+            @Body
+        </div>
     </main>
+
+    <footer class="fa-footer">
+        <div class="container-xl fa-footer-inner">
+            <span>Financial Analyzer • Processamento inteligente de extratos bancários</span>
+            <span>
+                © @DateTime.Now.Year
+                <a href="https://linkedin.com/in/lauristi/" target="_blank" rel="noopener noreferrer">LaurisTI</a>
+            </span>
+        </div>
+    </footer>
 </div>
 
 <div id="blazor-error-ui">
-    An unhandled error has occurred.
-    <a href="" class="reload">Reload</a>
-    <a class="dismiss">🗙</a>
+    Ocorreu um erro inesperado na interface.
+    <a href="" class="reload ms-2">Recarregar</a>
+    <a class="dismiss">✕</a>
 </div>

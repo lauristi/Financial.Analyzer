@@ -1,18 +1,24 @@
-﻿using Microsoft.AspNetCore.Http;
+﻿using Financial.Analyzer.Contracts.Models;
 using Server.Api.Models;
 
 namespace Server.Api.Orchestration.Interface
 {
+    /// <summary>
+    /// Responsável pela leitura e geração 100% em memória (stateless) das planilhas Excel
+    /// da Etapa 1 (Pré-Planilha) e da Etapa 2 (Planilha Final + aba de novas regras sugeridas).
+    /// </summary>
     public interface IStatementXlsService
     {
-        /// <summary>
-        /// Gera um arquivo Excel formatado a partir dos dados processados.
-        /// </summary>
-        /// <param name="xlsFilePath">Caminho completo onde o arquivo será salvo.</param>
-        /// <param name="statementResponse">Objeto contendo a lista de transações e o dashboard.</param>
-        /// <returns>O caminho do arquivo gerado em caso de sucesso.</returns>
-        Task<StatementResponse> CreatePreFormatedExcelAsync(StatementResponse statementResponse);
+        Task<StatementResponse> CreatePreFormatedExcelAsync(
+            StatementResponse statementResponse,
+            CancellationToken cancellationToken = default);
 
-        Task<StatementResponse> CreateFinalExcelAsync(IFormFile file);
+        Task<List<SpendingData>> ReadReviewedPreFormExcelAsync(
+            UploadedFileContent file,
+            CancellationToken cancellationToken = default);
+
+        Task<StatementResponse> CreateFinalExcelAsync(
+            StatementResponse statementResponse,
+            CancellationToken cancellationToken = default);
     }
 }

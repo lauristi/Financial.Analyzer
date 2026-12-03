@@ -1,20 +1,21 @@
-﻿using Microsoft.AspNetCore.Http;
+﻿using Financial.Analyzer.Contracts.Models;
 using Server.Api.Models;
 
 namespace Server.Api.Orchestration.Interface
 {
     /// <summary>
-    /// Interface maestra responsável por orquestrar o fluxo completo de
-    /// processamento de extratos bancários de múltiplas origens.
+    /// Orquestrador principal das duas etapas do fluxo Human-in-the-Loop:
+    /// Etapa 1 (CSVs bancários -> Pré-Planilha) e Etapa 2 (Pré-Planilha revisada -> Planilha Final).
     /// </summary>
     public interface IFinancialOrchestrator
     {
-        /// <summary>
-        /// Executa o pipeline completo: Identificação, Extração, Mapeamento,
-        /// Classificação e Consolidação dos arquivos enviados.
-        /// </summary>
-        /// <param name="files">Lista de arquivos CSV enviados via API.</param>
-        /// <returns>Objeto StatementResponse contendo os totais e a lista classificada para o Dashboard.</returns>
-        Task<StatementResponse> ExecuteOrchestrationAsync(List<IFormFile> files);
+        Task<StatementResponse> ExecuteOrchestrationAsync(
+            IReadOnlyList<UploadedFileContent> files,
+            bool useAi = false,
+            CancellationToken cancellationToken = default);
+
+        Task<StatementResponse> ExecuteFinalExcelOrchestrationAsync(
+            UploadedFileContent reviewedExcelFile,
+            CancellationToken cancellationToken = default);
     }
 }

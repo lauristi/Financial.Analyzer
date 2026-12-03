@@ -1,395 +1,648 @@
-﻿using Microsoft.AspNetCore.Http;
+﻿using Financial.Analyzer.Contracts.Constants;
+using Financial.Analyzer.Contracts.Enums;
+using Financial.Analyzer.Contracts.Models;
 using OfficeOpenXml;
 using OfficeOpenXml.Style;
+using Server.Api.Constants;
 using Server.Api.Models;
 using Server.Api.Orchestration.Interface;
+using Server.Api.Parsers;
 using System.Drawing;
 using System.Globalization;
 
 namespace Server.Api.Orchestration.Contracts
 {
+    /// <summary>
+    /// Gera e lê as planilhas Excel (.xlsx) 100% em memória (stateless) utilizando EPPlus.
+    /// Aplica uma paleta pastel suave (<see cref="ExcelThemeConstants"/>) agrupando visualmente
+    /// blocos financeiros, metadados de IA e colunas de rastreabilidade.
+    /// </summary>
     public class StatementXlsService : IStatementXlsService
     {
-        private readonly string _fullPath;
- 
-        private const int COL_VALUE = 6;
-        private const int COL_SCORE = 7;
+        private static readonly CultureInfo PtBrCulture = new("pt-BR");
 
-        public StatementXlsService(string appPath)
+        private readonly BankParserFactory _bankParserFactory;
+
+        public StatementXlsService(BankParserFactory bankParserFactory)
         {
-            // Define a pasta Archives como destino dos arquivos Excel gerados
-            _fullPath = Path.Combine(appPath, "Archives");
+            _bankParserFactory = bankParserFactory ?? throw new ArgumentNullException(nameof(bankParserFactory));
         }
 
-        #region Criação dos XLS
+        #region Etapa 1 - Geração da Pré-Planilha
 
-        public async Task<StatementResponse> CreatePreFormatedExcelAsync(StatementResponse statementResponse)
+        public async Task<StatementResponse> CreatePreFormatedExcelAsync(
+            StatementResponse statementResponse,
+            CancellationToken cancellationToken = default)
         {
-            statementResponse.FilePath = Path.Combine(_fullPath, CreateXlsArchiveName("preForm", statementResponse.SpendingDataList));
+            string fileName = CreateXlsArchiveName(ExcelLayoutConstants.PreFormFilePrefix, statementResponse.SpendingDataList);
+            statementResponse.FileName = fileName;
+            statementResponse.FilePath = fileName;
 
-            FileInfo fileInfo = new FileInfo(statementResponse.FilePath);
-            if (!PrepareXlsEnviroment(fileInfo)) return null;
-                        
-            using (var package = new ExcelPackage(fileInfo))
+            using var package = new ExcelPackage();
+            var worksheet = package.Workbook.Worksheets.Add(ExcelLayoutConstants.PreFormSheetName);
+            ApplyBaseWorksheetStyle(worksheet);
+
+            // 1. Cabeçalhos segmentados por cor pastel (Financeiro | IA | Controle)
+            var headers = ExcelLayoutConstants.PreFormColumns.VisibleHeaders;
+            worksheet.Row(1).Height = ExcelThemeConstants.HeaderRowHeight;
+
+            for (int col = 1; col <= headers.Length; col++)
             {
-                var worksheet = package.Workbook.Worksheets.Add("Lançamentos");
+                var cell = worksheet.Cells[1, col];
+                cell.Value = headers[col - 1];
+                cell.Style.Font.Name = ExcelThemeConstants.FontFamily;
+                cell.Style.Font.Size = ExcelThemeConstants.HeaderFontSize;
+                cell.Style.Font.Bold = true;
+                cell.Style.HorizontalAlignment = ExcelHorizontalAlignment.Center;
+                cell.Style.VerticalAlignment = ExcelVerticalAlignment.Center;
 
-                //                    01     02       03           04          05      06       07       08        09               10
-                string[] headers = { "Data", "Banco", "Descrição", "Categoria", "Dono", "Valor", "Score", "Origem", "IA: Confiança", "IA: Justificativa" };
+                var (bgColor, textColor) = ResolvePreFormHeaderPalette(col);
+                ApplySolidFill(cell, bgColor);
+                cell.Style.Font.Color.SetColor(textColor);
 
-                for (int i = 0; i < headers.Length; i++)
-                {
-                    var cell = worksheet.Cells[1, i + 1];
-                    cell.Value = headers[i];
-                    cell.Style.Font.Bold = true;
-                    cell.Style.Fill.PatternType = OfficeOpenXml.Style.ExcelFillStyle.Solid;
-                    cell.Style.Fill.BackgroundColor.SetColor(Color.LightGray);
-                    cell.Style.HorizontalAlignment = OfficeOpenXml.Style.ExcelHorizontalAlignment.Center;
-                }
-
-                // 2. Preenchimento
-                int currentRow = 2;
-                int colValue = 6;
-                int colScore = 7;
-
-                foreach (var item in statementResponse.SpendingDataList.OrderByDescending(x => x.Category))
-                {
-                    worksheet.Cells[currentRow, 1].Value = item.Date;
-                    worksheet.Cells[currentRow, 2].Value = item.Bank;
-                    worksheet.Cells[currentRow, 3].Value = item.Subject;
-                    worksheet.Cells[currentRow, 4].Value = item.Category;
-                    worksheet.Cells[currentRow, 5].Value = item.CategoryOwner;
-                    worksheet.Cells[currentRow, colValue].Value = Math.Abs(item.Value);
-                    worksheet.Cells[currentRow, colScore].Value = item.Score;
-
-                    #region Interacao com IA
-
-                    worksheet.Cells[currentRow, 8].Value = item.SourceRule; // "Local" ou "IA"
-                    var confCell = worksheet.Cells[currentRow, 9];
-                    if
-                        (item.ConfidenceLevel.HasValue)
-                    {
-                        confCell.Value = item.ConfidenceLevel.Value;
-                        confCell.Style.Numberformat.Format = "0%";
-                        if (item.ProcessedByIA && item.ConfidenceLevel < 0.6)
-                            confCell.Style.Font.Color.SetColor(Color.OrangeRed);
-                    }
-
-                    worksheet.Cells[currentRow, 10].Value = item.IAExplanation;
-
-                    #endregion Interacao com IA
-
-                    //Rastreabilidade
-                    worksheet.Cells[currentRow, 11].Value = item.IsCredit;
-                    worksheet.Cells[currentRow, 12].Value = (int)item.FinancialType;
-
-                    ApplyLegacyFormatting(worksheet, currentRow, item);
-
-                    currentRow++;
-                }
-
-                // 3. Ajustes de Layout
-                var lastRow = currentRow - 1;
-
-                // Formatação da Coluna de Valor (E)
-                var valueCol = worksheet.Cells[2, colValue, lastRow, colValue];
-                valueCol.Style.Numberformat.Format = "#,##0.00";
-
-                // Ajuste de largura
-                worksheet.Cells[1, 1, lastRow, 10].AutoFitColumns();
-
-                // Ajuste manual (Justificativa) para evitar que estique demais
-                worksheet.Column(10).Width = 70;
-                worksheet.Column(10).Style.WrapText = false;
-                worksheet.Column(10).Style.VerticalAlignment = OfficeOpenXml.Style.ExcelVerticalAlignment.Top;
-
-                package.Save();
+                cell.Style.Border.Bottom.Style = ExcelBorderStyle.Thin;
+                cell.Style.Border.Bottom.Color.SetColor(ExcelThemeConstants.BorderHeader);
+                cell.Style.Border.Right.Style = ExcelBorderStyle.Hair;
+                cell.Style.Border.Right.Color.SetColor(ExcelThemeConstants.BorderSoft);
             }
+
+            // 2. Preenchimento das linhas (pendências primeiro, depois categoria e ordem cronológica)
+            int currentRow = 2;
+            var orderedItems = statementResponse.SpendingDataList
+                .OrderByDescending(x => x.Category == FinancialDomainConstants.PendingCategory)
+                .ThenBy(x => x.Category)
+                .ThenBy(x => ParseTransactionDateOrMin(x.Date));
+
+            foreach (var item in orderedItems)
+            {
+                worksheet.Row(currentRow).Height = ExcelThemeConstants.DataRowHeight;
+
+                worksheet.Cells[currentRow, ExcelLayoutConstants.PreFormColumns.Date].Value = item.Date;
+                worksheet.Cells[currentRow, ExcelLayoutConstants.PreFormColumns.Bank].Value = item.Bank;
+                worksheet.Cells[currentRow, ExcelLayoutConstants.PreFormColumns.Subject].Value = item.Subject;
+                worksheet.Cells[currentRow, ExcelLayoutConstants.PreFormColumns.Category].Value = item.Category;
+                worksheet.Cells[currentRow, ExcelLayoutConstants.PreFormColumns.CategoryOwner].Value = item.CategoryOwner;
+                worksheet.Cells[currentRow, ExcelLayoutConstants.PreFormColumns.Value].Value = Math.Abs(item.Value);
+                worksheet.Cells[currentRow, ExcelLayoutConstants.PreFormColumns.Score].Value = item.Score;
+                worksheet.Cells[currentRow, ExcelLayoutConstants.PreFormColumns.SourceRule].Value = item.SourceRule;
+
+                var confCell = worksheet.Cells[currentRow, ExcelLayoutConstants.PreFormColumns.ConfidenceLevel];
+                if (item.ConfidenceLevel.HasValue)
+                {
+                    confCell.Value = item.ConfidenceLevel.Value;
+                    confCell.Style.Numberformat.Format = ExcelLayoutConstants.PercentNumberFormat;
+                }
+
+                worksheet.Cells[currentRow, ExcelLayoutConstants.PreFormColumns.IaExplanation].Value = item.IAExplanation;
+                worksheet.Cells[currentRow, ExcelLayoutConstants.PreFormColumns.IsCredit].Value = item.IsCredit;
+                worksheet.Cells[currentRow, ExcelLayoutConstants.PreFormColumns.FinancialType].Value = (int)item.FinancialType;
+                worksheet.Cells[currentRow, ExcelLayoutConstants.PreFormColumns.IsPossibleDuplicate].Value = item.IsPossibleDuplicate ? "SIM" : string.Empty;
+
+                ApplyPreFormRowStyle(worksheet, currentRow, headers.Length, item);
+                currentRow++;
+            }
+
+            // 3. Formatação global, AutoFilter e ajuste de larguras com margem de respiro
+            int lastRow = currentRow - 1;
+            if (lastRow >= 2)
+            {
+                var valueRange = worksheet.Cells[2, ExcelLayoutConstants.PreFormColumns.Value, lastRow, ExcelLayoutConstants.PreFormColumns.Value];
+                valueRange.Style.Numberformat.Format = ExcelThemeConstants.CurrencyFormat;
+
+                worksheet.Cells[1, 1, lastRow, headers.Length].AutoFilter = true;
+                AutoFitWithPadding(worksheet, headers.Length, extraPadding: 3.5);
+            }
+
+            // Mantém largura controlada para a justificativa longa da IA e coluna de controle discreta
+            worksheet.Column(ExcelLayoutConstants.PreFormColumns.IaExplanation).Width = 48;
+            worksheet.Column(ExcelLayoutConstants.PreFormColumns.IaExplanation).Style.WrapText = true;
+            worksheet.Column(ExcelLayoutConstants.PreFormColumns.FinancialType).Width = 8;
+            worksheet.View.FreezePanes(2, 1);
+
+            byte[] excelBytes = await package.GetAsByteArrayAsync(cancellationToken);
+            statementResponse.FileBase64 = Convert.ToBase64String(excelBytes);
 
             return statementResponse;
         }
 
-        public async Task<StatementResponse> CreateFinalExcelAsync(IFormFile file)
-        {
-            var statementResponse = new StatementResponse();
+        #endregion Etapa 1 - Geração da Pré-Planilha
 
-            #region 01.Carrega o arquivo enviado para a memória
+        #region Etapa 2 - Leitura da Pré-Planilha Revisada e Geração da Planilha Final
+
+        public async Task<List<SpendingData>> ReadReviewedPreFormExcelAsync(
+            UploadedFileContent file,
+            CancellationToken cancellationToken = default)
+        {
+            var items = new List<SpendingData>();
 
             using var stream = new MemoryStream();
-            await file.CopyToAsync(stream);
-            stream.Position = 0; // Reset fundamental para leitura
-                        
-            using (var package = new ExcelPackage(stream))
+            if (file.Content.CanSeek)
+                file.Content.Position = 0;
+
+            await file.Content.CopyToAsync(stream, cancellationToken);
+            stream.Position = 0;
+
+            using var package = new ExcelPackage(stream);
+            var worksheet = package.Workbook.Worksheets.FirstOrDefault();
+            if (worksheet == null)
+                return items;
+
+            int rowCount = worksheet.Dimension?.Rows ?? 0;
+
+            for (int row = 2; row <= rowCount; row++)
             {
-                if (package.Workbook.Worksheets.Count == 0) return null;
+                object? dateVal = worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.Date].Value;
+                object? amountVal = worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.Value].Value;
 
-                var worksheet = package.Workbook.Worksheets[0];
-                var rowCount = worksheet.Dimension?.Rows ?? 0;
+                if (dateVal == null || amountVal == null)
+                    continue;
 
-                for (int row = 2; row <= rowCount; row++)
+                DateTime parsedDate = ParseExcelDateCell(dateVal, worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.Date].Text);
+                decimal parsedAmount = ParseExcelDecimalCell(amountVal, worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.Value].Text);
+
+                object? isCreditCell = worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.IsCredit].Value;
+                bool isCredit = ParseExcelBoolCell(isCreditCell, defaultValue: parsedAmount > 0);
+
+                decimal signedValue = isCredit ? Math.Abs(parsedAmount) : -Math.Abs(parsedAmount);
+
+                object? confVal = worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.ConfidenceLevel].Value;
+                object? finTypeVal = worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.FinancialType].Value;
+
+                string duplicateFlag = worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.IsPossibleDuplicate].Text?.Trim() ?? string.Empty;
+
+                items.Add(new SpendingData
                 {
-                    var dateVal = worksheet.Cells[row, 1].Value;
-                    var amountVal = worksheet.Cells[row, 6].Value;
-                    var confidentVal = worksheet.Cells[row, 9].Value;
-
-                    if (dateVal != null && amountVal != null)
-                    {
-                        //01 Date
-                        //02 Bank
-                        //03 Subject
-                        //04 Category
-                        //05 CategoryType
-                        //06 Value
-                        //07 Score
-                        //------------------
-                        //08 SourceRule
-                        //09 ConfidenceLevel
-                        //10 IAExplanation
-                        //------------------
-                        //11 IsCredit
-                        //12 FinancialType
-
-                        statementResponse.SpendingDataList.Add(new SpendingData
-                        {
-                            Date = Convert.ToDateTime(dateVal).ToShortDateString(),                                  // 01
-                            Bank = worksheet.Cells[row, 2].Text,                                                     // 02
-                            Subject = worksheet.Cells[row, 3].Text,                                                  // 03
-                            Category = worksheet.Cells[row, 4].Text,                                                 // 04
-                            CategoryOwner = worksheet.Cells[row, 5].Text,                                            // 05
-                            Value = Convert.ToDecimal(amountVal),                                                    // 06
-                            Score = worksheet.Cells[row, 7].Text,                                                    // 07
-                            //--------------------------------------------------------------------------------------------
-                            SourceRule = worksheet.Cells[row, 8].Text,                                               // 08
-                            ConfidenceLevel = confidentVal != null ? (double?)Convert.ToDouble(confidentVal) : null, // 09
-                            IAExplanation = worksheet.Cells[row, 10].Text,                                           // 10
-                            IsCredit = Convert.ToBoolean(worksheet.Cells[row, 11].Value),                            // 11
-                            FinancialType = (FinancialType)Convert.ToInt32(worksheet.Cells[row, 12].Value),          // 12
-                        });
-                    }
-                }
+                    Date = parsedDate != DateTime.MinValue
+                        ? parsedDate.ToString(FinancialDomainConstants.DefaultDateFormat, PtBrCulture)
+                        : worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.Date].Text,
+                    Bank = worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.Bank].Text,
+                    Subject = worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.Subject].Text,
+                    Category = worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.Category].Text,
+                    CategoryOwner = worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.CategoryOwner].Text,
+                    Value = signedValue,
+                    Score = worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.Score].Text,
+                    SourceRule = string.IsNullOrWhiteSpace(worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.SourceRule].Text)
+                        ? FinancialDomainConstants.SourceRuleManual
+                        : worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.SourceRule].Text,
+                    ConfidenceLevel = confVal != null && double.TryParse(confVal.ToString(), NumberStyles.Any, CultureInfo.InvariantCulture, out double conf)
+                        ? conf
+                        : null,
+                    IAExplanation = worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.IaExplanation].Text,
+                    IsCredit = isCredit,
+                    FinancialType = finTypeVal != null && int.TryParse(finTypeVal.ToString(), out int finTypeInt)
+                        ? (FinancialType)finTypeInt
+                        : FinancialType.Ignore,
+                    IsPossibleDuplicate = duplicateFlag.Equals("SIM", StringComparison.OrdinalIgnoreCase)
+                });
             }
 
-            #endregion 01.Carrega o arquivo enviado para a memória
+            return items;
+        }
 
-            #region 02. Escreve o novo arquivo
+        public async Task<StatementResponse> CreateFinalExcelAsync(
+            StatementResponse statementResponse,
+            CancellationToken cancellationToken = default)
+        {
+            string fileName = CreateXlsArchiveName(ExcelLayoutConstants.FinalFilePrefix, statementResponse.SpendingDataList);
+            statementResponse.FileName = fileName;
+            statementResponse.FilePath = fileName;
 
-            statementResponse.FilePath = Path.Combine(_fullPath, CreateXlsArchiveName("final", statementResponse.SpendingDataList));
-            FileInfo fileInfo = new FileInfo(statementResponse.FilePath);
-            if (!PrepareXlsEnviroment(fileInfo)) return null;
+            using var outputPackage = new ExcelPackage();
+            ExcelWorksheet outSheet = outputPackage.Workbook.Worksheets.Add(ExcelLayoutConstants.FinalSheetName);
+            ApplyBaseWorksheetStyle(outSheet);
 
-            if (fileInfo.Exists) fileInfo.Delete();
+            var groupedData = statementResponse.SpendingDataList
+                .OrderBy(x => x.Category)
+                .ThenBy(x => ParseTransactionDateOrMin(x.Date))
+                .GroupBy(x => string.IsNullOrWhiteSpace(x.Category)
+                    ? FinancialDomainConstants.UncategorizedLabel
+                    : x.Category.Trim());
 
-            using (var outputPackage = new ExcelPackage(fileInfo))
+            int currentRow = 1;
+
+            foreach (var group in groupedData)
             {
-                ExcelWorksheet outSheet = outputPackage.Workbook.Worksheets.Add("Resumo de Gastos");
+                CreateFinalGroupHeader(outSheet, currentRow, group.Key.ToUpperInvariant());
+                currentRow++;
 
-                var groupedData = statementResponse.SpendingDataList
-                                                   .OrderBy(x => x.Category)
-                                                   .ThenBy(x => x.Date)
-                                                   .GroupBy(x => x.Category);
+                int startRow = currentRow;
+                int indexInGroup = 0;
 
-                int currentRow = 1;
-
-                foreach (var group in groupedData)
+                foreach (var item in group)
                 {
-                    // 2. LINHA DE TÍTULO DO GRUPO (SEÇÃO)
-                    FinalXls_CreateHeader(outSheet, currentRow, group.Key?.ToUpper());
+                    outSheet.Row(currentRow).Height = ExcelThemeConstants.DataRowHeight;
+
+                    outSheet.Cells[currentRow, ExcelLayoutConstants.FinalColumns.Date].Value = item.Date;
+                    outSheet.Cells[currentRow, ExcelLayoutConstants.FinalColumns.Bank].Value = item.Bank;
+                    outSheet.Cells[currentRow, ExcelLayoutConstants.FinalColumns.Subject].Value = item.Subject;
+                    outSheet.Cells[currentRow, ExcelLayoutConstants.FinalColumns.Category].Value = item.Category;
+                    outSheet.Cells[currentRow, ExcelLayoutConstants.FinalColumns.CategoryOwner].Value = item.CategoryOwner;
+                    outSheet.Cells[currentRow, ExcelLayoutConstants.FinalColumns.Value].Value = Math.Abs(item.Value);
+                    outSheet.Cells[currentRow, ExcelLayoutConstants.FinalColumns.Value].Style.Numberformat.Format = ExcelThemeConstants.CurrencyFormat;
+                    outSheet.Cells[currentRow, ExcelLayoutConstants.FinalColumns.Score].Value = item.Score;
+
+                    ApplyFinalDataRowStyle(outSheet, currentRow, item, isAlternateRow: indexInGroup % 2 == 1);
 
                     currentRow++;
-
-                    // Guardamos a linha onde começam os dados para a fórmula de soma
-                    int startRow = currentRow;
-
-                    // 3. DADOS DO GRUPO
-                    foreach (var item in group)
-                    {
-                        outSheet.Cells[currentRow, 1].Value = item.Date;
-                        outSheet.Cells[currentRow, 2].Value = item.Bank;
-                        outSheet.Cells[currentRow, 3].Value = item.Subject;
-                        outSheet.Cells[currentRow, 4].Value = item.Category;
-                        outSheet.Cells[currentRow, 5].Value = item.CategoryOwner;
-                        //---------------------------------------------------------
-                        outSheet.Cells[currentRow, COL_VALUE].Value = Math.Abs(item.Value);
-                        outSheet.Cells[currentRow, COL_SCORE].Value = item.Score;
-
-                        //ApplyLegacyFormatting(outSheet, currentRow, item);
-
-                        currentRow++;
-                    }
-
-                    FinalXls_CreateGroupSumary(outSheet, startRow, currentRow);
-                    currentRow += 2;
+                    indexInGroup++;
                 }
 
-                // Ajustes finais
-                outSheet.Cells.AutoFitColumns();
-                outSheet.Column(COL_VALUE).Width = 15; // Garante espaço para o valor
-                //outSheet.View.FreezePanes(2, 1);
-
-                // Força o cálculo das fórmulas antes de gerar o arquivo/byte array
-                outputPackage.Workbook.Calculate();
-                await outputPackage.SaveAsync();
-
-                byte[] bin = await outputPackage.GetAsByteArrayAsync();
-                statementResponse.FileBase64 = Convert.ToBase64String(bin);
+                CreateFinalGroupSummary(outSheet, startRow, currentRow);
+                currentRow += 2;
             }
 
-            #endregion 02. Escreve o novo arquivo
+            if (outSheet.Dimension != null)
+            {
+                AutoFitWithPadding(outSheet, ExcelLayoutConstants.FinalColumns.Score, extraPadding: 3.5);
+                outSheet.Column(ExcelLayoutConstants.FinalColumns.Value).Width = Math.Max(outSheet.Column(ExcelLayoutConstants.FinalColumns.Value).Width, 17);
+            }
 
+            // Aba adicional: Novas Regras Sugeridas (pronta para copiar/colar em expenses.xlsx)
+            if (statementResponse.SuggestedRules.Count > 0)
+            {
+                AppendSuggestedRulesSheet(outputPackage, statementResponse.SuggestedRules);
+            }
+
+            outputPackage.Workbook.Calculate();
+
+            byte[] bin = await outputPackage.GetAsByteArrayAsync(cancellationToken);
+            statementResponse.FileBase64 = Convert.ToBase64String(bin);
 
             return statementResponse;
         }
 
-        #endregion Criação dos XLS
+        #endregion Etapa 2 - Leitura da Pré-Planilha Revisada e Geração da Planilha Final
 
-        #region Helpers
+        #region Helpers Visuais (Paleta Pastel)
 
-        private void FinalXls_CreateHeader(ExcelWorksheet outSheet, int actualRow, string title)
+        private static void ApplyBaseWorksheetStyle(ExcelWorksheet worksheet)
         {
-            string[] headers = { "", "", title, "", "", "", "" };
+            worksheet.Cells.Style.Font.Name = ExcelThemeConstants.FontFamily;
+            worksheet.Cells.Style.Font.Size = ExcelThemeConstants.BaseFontSize;
+            worksheet.Cells.Style.Font.Color.SetColor(ExcelThemeConstants.TextPrimary);
+            worksheet.View.ShowGridLines = true;
+        }
 
-            if (actualRow == 1)
+        private static (Color Bg, Color Text) ResolvePreFormHeaderPalette(int col)
+        {
+            // Colunas 1–7: Dados financeiros principais (Azul pastel)
+            if (col <= ExcelLayoutConstants.PreFormColumns.Score)
+                return (ExcelThemeConstants.HeaderFinanceBg, ExcelThemeConstants.HeaderFinanceText);
+
+            // Colunas 8–10: Metadados de Inteligência Artificial (Lavanda pastel)
+            if (col <= ExcelLayoutConstants.PreFormColumns.IaExplanation)
+                return (ExcelThemeConstants.HeaderAiBg, ExcelThemeConstants.HeaderAiText);
+
+            // Colunas 11–13: Controle / Rastreabilidade (Slate pastel neutro)
+            return (ExcelThemeConstants.HeaderMetaBg, ExcelThemeConstants.HeaderMetaText);
+        }
+
+        private static void ApplyPreFormRowStyle(ExcelWorksheet worksheet, int row, int totalColumns, SpendingData item)
+        {
+            var rowRange = worksheet.Cells[row, 1, row, totalColumns];
+            rowRange.Style.VerticalAlignment = ExcelVerticalAlignment.Center;
+            rowRange.Style.Border.Bottom.Style = ExcelBorderStyle.Thin;
+            rowRange.Style.Border.Bottom.Color.SetColor(ExcelThemeConstants.BorderSoft);
+
+            // 1. Fundo base da linha: destaque amarelo manteiga se possível duplicata, senão zebra suave
+            if (item.IsPossibleDuplicate)
             {
-                //                           01        02     03           04      05       06       07
-                headers = new string[] { "DATA", "ORIGEM", title, "CATEGORIA", "DONO", "VALOR", "SCORE" };
+                ApplySolidFill(rowRange, ExcelThemeConstants.DuplicateRowBg);
             }
+            else if (row % 2 == 1)
+            {
+                ApplySolidFill(rowRange, ExcelThemeConstants.ZebraRowBg);
+            }
+
+            // 2. Alinhamentos consistentes
+            worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.Date].Style.HorizontalAlignment = ExcelHorizontalAlignment.Center;
+            worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.Bank].Style.HorizontalAlignment = ExcelHorizontalAlignment.Center;
+            worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.Value].Style.HorizontalAlignment = ExcelHorizontalAlignment.Right;
+            worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.Score].Style.HorizontalAlignment = ExcelHorizontalAlignment.Center;
+            worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.ConfidenceLevel].Style.HorizontalAlignment = ExcelHorizontalAlignment.Center;
+            worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.IsCredit].Style.HorizontalAlignment = ExcelHorizontalAlignment.Center;
+            worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.FinancialType].Style.HorizontalAlignment = ExcelHorizontalAlignment.Center;
+            worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.IsPossibleDuplicate].Style.HorizontalAlignment = ExcelHorizontalAlignment.Center;
+
+            // 3. Coluna Categoria: destaca "???" em âmbar suave para atenção imediata na revisão humana
+            var categoryCell = worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.Category];
+            if (string.IsNullOrWhiteSpace(item.Category) || item.Category == FinancialDomainConstants.PendingCategory)
+            {
+                ApplySolidFill(categoryCell, ExcelThemeConstants.PendingBg);
+                categoryCell.Style.Font.Color.SetColor(ExcelThemeConstants.PendingText);
+                categoryCell.Style.Font.Bold = true;
+            }
+
+            // 4. Coluna Valor: créditos em verde-menta pastel; débitos em carmim suave
+            var valueCell = worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.Value];
+            valueCell.Style.Font.Bold = true;
+            if (item.IsCredit)
+            {
+                if (!item.IsPossibleDuplicate)
+                    ApplySolidFill(valueCell, ExcelThemeConstants.CreditBg);
+                valueCell.Style.Font.Color.SetColor(ExcelThemeConstants.CreditText);
+            }
+            else
+            {
+                valueCell.Style.Font.Color.SetColor(ExcelThemeConstants.DebitText);
+            }
+
+            // 5. Coluna Score em pílula pastel
+            ApplyScorePillStyle(worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.Score], item.Score);
+
+            // 6. Bloco de IA (colunas 8–10): lavanda ultra-suave quando classificado pela IA
+            var aiBlock = worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.SourceRule, row, ExcelLayoutConstants.PreFormColumns.IaExplanation];
+            if (item.ProcessedByIA)
+            {
+                if (!item.IsPossibleDuplicate)
+                    ApplySolidFill(aiBlock, ExcelThemeConstants.AiCellBg);
+
+                worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.SourceRule].Style.Font.Color.SetColor(ExcelThemeConstants.AiCellText);
+
+                var confCell = worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.ConfidenceLevel];
+                confCell.Style.Font.Bold = true;
+                confCell.Style.Font.Color.SetColor(
+                    item.ConfidenceLevel.HasValue && item.ConfidenceLevel.Value < FinancialDomainConstants.LowAiConfidenceThreshold
+                        ? ExcelThemeConstants.AiLowConfText
+                        : ExcelThemeConstants.AiCellText);
+
+                worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.IaExplanation].Style.Font.Color.SetColor(ExcelThemeConstants.TextSecondary);
+            }
+            else
+            {
+                aiBlock.Style.Font.Color.SetColor(ExcelThemeConstants.TextSecondary);
+            }
+
+            // 7. Bloco de Controle (Crédito?, Tipo, Duplicata?)
+            var creditCell = worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.IsCredit];
+            if (item.IsCredit)
+            {
+                if (!item.IsPossibleDuplicate)
+                    ApplySolidFill(creditCell, ExcelThemeConstants.CreditBg);
+                creditCell.Style.Font.Color.SetColor(ExcelThemeConstants.CreditText);
+                creditCell.Style.Font.Bold = true;
+            }
+            else
+            {
+                creditCell.Style.Font.Color.SetColor(ExcelThemeConstants.TextMuted);
+            }
+
+            worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.FinancialType].Style.Font.Color.SetColor(ExcelThemeConstants.TextMuted);
+
+            if (item.IsPossibleDuplicate)
+            {
+                var dupCell = worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.IsPossibleDuplicate];
+                ApplySolidFill(dupCell, ExcelThemeConstants.DuplicateBadgeBg);
+                dupCell.Style.Font.Color.SetColor(ExcelThemeConstants.DuplicateText);
+                dupCell.Style.Font.Bold = true;
+            }
+        }
+
+        private static void ApplyFinalDataRowStyle(ExcelWorksheet outSheet, int row, SpendingData item, bool isAlternateRow)
+        {
+            var rowRange = outSheet.Cells[row, 1, row, ExcelLayoutConstants.FinalColumns.Score];
+            rowRange.Style.VerticalAlignment = ExcelVerticalAlignment.Center;
+            rowRange.Style.Border.Bottom.Style = ExcelBorderStyle.Thin;
+            rowRange.Style.Border.Bottom.Color.SetColor(ExcelThemeConstants.BorderSoft);
+
+            if (isAlternateRow)
+            {
+                ApplySolidFill(rowRange, ExcelThemeConstants.ZebraRowBg);
+            }
+
+            outSheet.Cells[row, ExcelLayoutConstants.FinalColumns.Date].Style.HorizontalAlignment = ExcelHorizontalAlignment.Center;
+            outSheet.Cells[row, ExcelLayoutConstants.FinalColumns.Bank].Style.HorizontalAlignment = ExcelHorizontalAlignment.Center;
+            outSheet.Cells[row, ExcelLayoutConstants.FinalColumns.Value].Style.HorizontalAlignment = ExcelHorizontalAlignment.Right;
+            outSheet.Cells[row, ExcelLayoutConstants.FinalColumns.Score].Style.HorizontalAlignment = ExcelHorizontalAlignment.Center;
+
+            var valueCell = outSheet.Cells[row, ExcelLayoutConstants.FinalColumns.Value];
+            valueCell.Style.Font.Color.SetColor(item.IsCredit ? ExcelThemeConstants.CreditText : ExcelThemeConstants.TextPrimary);
+
+            ApplyScorePillStyle(outSheet.Cells[row, ExcelLayoutConstants.FinalColumns.Score], item.Score);
+        }
+
+        private static void ApplyScorePillStyle(ExcelRange scoreCell, string? score)
+        {
+            scoreCell.Style.Font.Bold = true;
+
+            switch (score?.ToUpperInvariant())
+            {
+                case FinancialDomainConstants.ScoreHigh:
+                    ApplySolidFill(scoreCell, ExcelThemeConstants.ScoreHighBg);
+                    scoreCell.Style.Font.Color.SetColor(ExcelThemeConstants.ScoreHighText);
+                    break;
+                case FinancialDomainConstants.ScoreMedium:
+                    ApplySolidFill(scoreCell, ExcelThemeConstants.ScoreMediumBg);
+                    scoreCell.Style.Font.Color.SetColor(ExcelThemeConstants.ScoreMediumText);
+                    break;
+                case FinancialDomainConstants.ScoreLow:
+                    ApplySolidFill(scoreCell, ExcelThemeConstants.ScoreLowBg);
+                    scoreCell.Style.Font.Color.SetColor(ExcelThemeConstants.ScoreLowText);
+                    break;
+            }
+        }
+
+        private static void AppendSuggestedRulesSheet(ExcelPackage package, List<SuggestedExpenseRule> suggestedRules)
+        {
+            var sheet = package.Workbook.Worksheets.Add(ExcelLayoutConstants.SuggestedRulesSheetName);
+            ApplyBaseWorksheetStyle(sheet);
+
+            string[] headers = { "Origem (Copiar para Coluna A)", "Grupo (Coluna B)", "SubGrupo (Coluna C)", "Ocorrências" };
+            sheet.Row(1).Height = ExcelThemeConstants.HeaderRowHeight;
+
+            for (int col = 1; col <= headers.Length; col++)
+            {
+                var cell = sheet.Cells[1, col];
+                cell.Value = headers[col - 1];
+                cell.Style.Font.Bold = true;
+                cell.Style.HorizontalAlignment = col == 4 ? ExcelHorizontalAlignment.Center : ExcelHorizontalAlignment.Left;
+                cell.Style.VerticalAlignment = ExcelVerticalAlignment.Center;
+                ApplySolidFill(cell, ExcelThemeConstants.HeaderRulesBg);
+                cell.Style.Font.Color.SetColor(ExcelThemeConstants.HeaderRulesText);
+                cell.Style.Border.Bottom.Style = ExcelBorderStyle.Thin;
+                cell.Style.Border.Bottom.Color.SetColor(ExcelThemeConstants.BorderHeader);
+            }
+
+            int row = 2;
+            foreach (var rule in suggestedRules)
+            {
+                sheet.Row(row).Height = ExcelThemeConstants.DataRowHeight;
+                sheet.Cells[row, 1].Value = rule.Origin;
+                sheet.Cells[row, 2].Value = rule.Group;
+                sheet.Cells[row, 3].Value = rule.SubGroup;
+                sheet.Cells[row, 4].Value = rule.Occurrences;
+                sheet.Cells[row, 4].Style.HorizontalAlignment = ExcelHorizontalAlignment.Center;
+
+                var range = sheet.Cells[row, 1, row, 4];
+                range.Style.VerticalAlignment = ExcelVerticalAlignment.Center;
+                range.Style.Border.Bottom.Style = ExcelBorderStyle.Thin;
+                range.Style.Border.Bottom.Color.SetColor(ExcelThemeConstants.BorderSoft);
+
+                if (row % 2 == 1)
+                    ApplySolidFill(range, ExcelThemeConstants.ZebraRowBg);
+
+                row++;
+            }
+
+            sheet.Cells[1, 1, row - 1, 4].AutoFilter = true;
+            AutoFitWithPadding(sheet, 4, extraPadding: 4);
+            sheet.View.FreezePanes(2, 1);
+        }
+
+        private static void CreateFinalGroupHeader(ExcelWorksheet outSheet, int actualRow, string title)
+        {
+            outSheet.Row(actualRow).Height = ExcelThemeConstants.GroupHeaderRowHeight;
+
+            string[] headers = actualRow == 1
+                ? new[] { "DATA", "BANCO", title, "CATEGORIA", "DONO", "VALOR", "SCORE" }
+                : new[] { "", "", title, "", "", "", "" };
 
             for (int col = 0; col < headers.Length; col++)
             {
                 var cell = outSheet.Cells[actualRow, col + 1];
                 cell.Value = headers[col];
                 cell.Style.Font.Bold = true;
-                cell.Style.Fill.PatternType = ExcelFillStyle.Solid;
-                cell.Style.Fill.BackgroundColor.SetColor(Color.Black);
-                cell.Style.Font.Color.SetColor(Color.White);
+                cell.Style.VerticalAlignment = ExcelVerticalAlignment.Center;
+                ApplySolidFill(cell, ExcelThemeConstants.FinalGroupHeaderBg);
+                cell.Style.Font.Color.SetColor(ExcelThemeConstants.FinalGroupHeaderText);
+                cell.Style.Border.Bottom.Style = ExcelBorderStyle.Thin;
+                cell.Style.Border.Bottom.Color.SetColor(ExcelThemeConstants.BorderHeader);
 
-                switch (col)
+                cell.Style.HorizontalAlignment = col switch
                 {
-                    case 1: cell.Style.HorizontalAlignment = ExcelHorizontalAlignment.Left; break;   // Data
-                    case 2: cell.Style.HorizontalAlignment = ExcelHorizontalAlignment.Left; break;   // Origem
-                    case 3: cell.Style.HorizontalAlignment = ExcelHorizontalAlignment.Left; break;   // Título do Grupo (Categoria)
-                    case 4: cell.Style.HorizontalAlignment = ExcelHorizontalAlignment.Left; break;   // Categoria
-                    case 5: cell.Style.HorizontalAlignment = ExcelHorizontalAlignment.Right; break;  // CategoriaDono
-                    case 6: cell.Style.HorizontalAlignment = ExcelHorizontalAlignment.Right; break;  // Valor
-                    case 7: cell.Style.HorizontalAlignment = ExcelHorizontalAlignment.Right; break;  // Score
-                }
+                    0 or 1 or 6 => ExcelHorizontalAlignment.Center,
+                    5 => ExcelHorizontalAlignment.Right,
+                    _ => ExcelHorizontalAlignment.Left
+                };
             }
         }
 
-        private void FinalXls_CreateGroupSumary(ExcelWorksheet outSheet, int startRow, int currentRow)
+        private static void CreateFinalGroupSummary(ExcelWorksheet outSheet, int startRow, int currentRow)
         {
-            //                  01  02      03   04  05  06  07
-            string[] sumary = { "", "", "TOTAL", "", "", "", "" };
+            outSheet.Row(currentRow).Height = ExcelThemeConstants.DataRowHeight;
+            string[] summary = { "", "", "SUBTOTAL DO GRUPO", "", "", "", "" };
 
-            for (int col = 0; col < sumary.Length; col++)
+            for (int col = 0; col < summary.Length; col++)
             {
                 var cell = outSheet.Cells[currentRow, col + 1];
-                cell.Value = sumary[col];
+                cell.Value = summary[col];
                 cell.Style.Font.Bold = true;
-                cell.Style.Fill.PatternType = ExcelFillStyle.Solid;
-                cell.Style.Fill.BackgroundColor.SetColor(Color.Black);
-                cell.Style.Font.Color.SetColor(Color.White);
+                cell.Style.VerticalAlignment = ExcelVerticalAlignment.Center;
+                ApplySolidFill(cell, ExcelThemeConstants.FinalSummaryBg);
+                cell.Style.Font.Color.SetColor(ExcelThemeConstants.FinalSummaryText);
+                cell.Style.Border.Top.Style = ExcelBorderStyle.Thin;
+                cell.Style.Border.Top.Color.SetColor(ExcelThemeConstants.BorderHeader);
+                cell.Style.Border.Bottom.Style = ExcelBorderStyle.Thin;
+                cell.Style.Border.Bottom.Color.SetColor(ExcelThemeConstants.BorderHeader);
                 cell.Style.HorizontalAlignment = ExcelHorizontalAlignment.Left;
             }
 
-            // Inserindo a fórmula SUM dinamicamente
-            // currentRow - 1 é a última linha de dados do grupo (era 5, currentRow - 1)
-            var sumRange = outSheet.Cells[startRow, COL_VALUE, currentRow - 1, COL_VALUE].Address;
-            outSheet.Cells[currentRow, COL_VALUE].Formula = $"SUM({sumRange})";
-            outSheet.Cells[currentRow, COL_VALUE].Style.Numberformat.Format = "#,##0.00";
-            outSheet.Cells[currentRow, COL_VALUE].Style.HorizontalAlignment = ExcelHorizontalAlignment.Right;
+            var sumRange = outSheet.Cells[startRow, ExcelLayoutConstants.FinalColumns.Value, currentRow - 1, ExcelLayoutConstants.FinalColumns.Value].Address;
+            var totalCell = outSheet.Cells[currentRow, ExcelLayoutConstants.FinalColumns.Value];
+            totalCell.Formula = $"SUM({sumRange})";
+            totalCell.Style.Numberformat.Format = ExcelThemeConstants.CurrencyFormat;
+            totalCell.Style.HorizontalAlignment = ExcelHorizontalAlignment.Right;
         }
 
-        private void ApplyLegacyFormatting(ExcelWorksheet worksheet, int row, SpendingData item)
+        private static void ApplySolidFill(ExcelRange range, Color color)
         {
-            var scoreCell = worksheet.Cells[row, COL_SCORE];
-            scoreCell.Style.Font.Bold = true;
-            switch (item.Score?.ToUpper())
-            {
-                case "ALTO": scoreCell.Style.Font.Color.SetColor(Color.Red); break;
-                case "MÉDIO": scoreCell.Style.Font.Color.SetColor(Color.Orange); break;
-                case "BAIXO": scoreCell.Style.Font.Color.SetColor(Color.Gray); break;
-            }
-
-            worksheet.Cells[row, COL_VALUE].Style.Font.Color.SetColor(item.IsCredit ? Color.Green : Color.Red);
+            range.Style.Fill.PatternType = ExcelFillStyle.Solid;
+            range.Style.Fill.BackgroundColor.SetColor(color);
         }
 
-        private bool PrepareXlsEnviroment(FileInfo fileInfo)
+        private static void AutoFitWithPadding(ExcelWorksheet worksheet, int columnCount, double extraPadding)
         {
-            try
-            {
-                // 2. Criamos o diretório se necessário
-                if (!Directory.Exists(_fullPath))
-                {
-                    Directory.CreateDirectory(_fullPath);
-                    return true;
-                }
-                else
-                {
-                    // 4. Agora sim podemos usar o fileInfo para checar e deletar
-                    DirectoryInfo directory = new DirectoryInfo(_fullPath);
-                    foreach (FileInfo file in directory.GetFiles())
-                    {
-                        try
-                        {
-                            // Preserva o banco de dados de despesas fixas e apaga apenas relatórios gerados
-                            if (!file.Name.StartsWith("expense", StringComparison.OrdinalIgnoreCase))
-                            {
-                                file.Delete();
-                            }
-                        }
-                        catch (IOException)
-                        {
-                            // O arquivo está aberto ou travado.
-                            // Ignoramos para não quebrar a execução atual.
-                        }
-                    }
-                }
+            worksheet.Cells[worksheet.Dimension.Address].AutoFitColumns();
 
-                return true;
-            }
-            catch (Exception)
+            for (int col = 1; col <= columnCount; col++)
             {
-                return false;
+                worksheet.Column(col).Width = Math.Min(65, worksheet.Column(col).Width + extraPadding);
             }
         }
 
-        private string CreateXlsArchiveName(String prefix, List<SpendingData> spendingDataList)
+        #endregion Helpers Visuais (Paleta Pastel)
+
+        #region Helpers de Data e Conversão
+
+        private string CreateXlsArchiveName(string prefix, List<SpendingData> spendingDataList)
         {
-            // 1. Ordenação cronológica aceitando hífens ou barras
-            string[] formats = { "dd/MM/yyyy", "dd-MM-yyyy" };
-
-            var earliestTransaction = spendingDataList
-                .OrderBy(x =>
-                {
-                    // Tentamos primeiro com barra, se falhar, tentamos com hífen
-
-                    return DateTime.ParseExact(x.Date, formats, CultureInfo.InvariantCulture, DateTimeStyles.None);
-                })
+            var earliest = spendingDataList
+                .Select(x => (Item: x, ParsedDate: ParseTransactionDateOrMin(x.Date)))
+                .Where(x => x.ParsedDate != DateTime.MinValue)
+                .OrderBy(x => x.ParsedDate)
                 .FirstOrDefault();
 
-            if (earliestTransaction != null)
+            if (earliest.Item == null)
+                return ExcelLayoutConstants.FallbackArchiveName;
+
+            DateTime archiveDate = earliest.ParsedDate;
+
+            int monthOffset = _bankParserFactory.GetCompetencyMonthOffset(earliest.Item.Bank);
+            if (monthOffset != 0)
             {
-                var dateRef = earliestTransaction.Date;
-                var bankRef = earliestTransaction.Bank ?? "Desconhecido";
-
-                if (DateTime.TryParseExact(dateRef, formats, CultureInfo.InvariantCulture,
-                                           DateTimeStyles.None, out DateTime dateTimeArchive))
-                {
-                    // Ajuste de competência para o Banco do Brasil
-                    if (bankRef == "BB")
-                    {
-                        dateTimeArchive = dateTimeArchive.AddMonths(1);
-                    }
-
-                    // Retorno com string interpolada mais limpa e extensão correta
-                    return $"{prefix}-Extrato-{dateTimeArchive.Month:00}-{dateTimeArchive.ToString("MMMM").ToUpper()}-{dateTimeArchive.Year}.xlsx";
-                }
+                archiveDate = archiveDate.AddMonths(monthOffset);
             }
 
-            return "00-MONTH.xlsx";
+            string monthName = archiveDate.ToString("MMMM", PtBrCulture).ToUpper(PtBrCulture);
+            return $"{prefix}-Extrato-{archiveDate.Month:00}-{monthName}-{archiveDate.Year}.xlsx";
         }
 
-        #endregion Helpers
+        private static DateTime ParseTransactionDateOrMin(string? rawDate)
+        {
+            if (string.IsNullOrWhiteSpace(rawDate))
+                return DateTime.MinValue;
+
+            if (DateTime.TryParseExact(rawDate.Trim(), ExcelLayoutConstants.AcceptedDateFormats, CultureInfo.InvariantCulture, DateTimeStyles.None, out var exact))
+                return exact;
+
+            if (DateTime.TryParse(rawDate.Trim(), PtBrCulture, DateTimeStyles.None, out var parsed))
+                return parsed;
+
+            return DateTime.MinValue;
+        }
+
+        private static DateTime ParseExcelDateCell(object cellValue, string formattedText)
+        {
+            if (cellValue is DateTime dt)
+                return dt;
+
+            if (cellValue is double oaDate)
+                return DateTime.FromOADate(oaDate);
+
+            return ParseTransactionDateOrMin(formattedText);
+        }
+
+        private static decimal ParseExcelDecimalCell(object cellValue, string formattedText)
+        {
+            if (cellValue is decimal dec) return dec;
+            if (cellValue is double dbl) return Convert.ToDecimal(dbl);
+            if (cellValue is int i) return i;
+            if (cellValue is long l) return l;
+
+            string cleaned = formattedText.Replace("R$", string.Empty, StringComparison.OrdinalIgnoreCase).Trim();
+
+            if (decimal.TryParse(cleaned, NumberStyles.Any, PtBrCulture, out var br))
+                return br;
+
+            if (decimal.TryParse(cleaned, NumberStyles.Any, CultureInfo.InvariantCulture, out var inv))
+                return inv;
+
+            return 0m;
+        }
+
+        private static bool ParseExcelBoolCell(object? cellValue, bool defaultValue)
+        {
+            if (cellValue == null) return defaultValue;
+            if (cellValue is bool b) return b;
+
+            string text = cellValue.ToString()?.Trim() ?? string.Empty;
+            if (bool.TryParse(text, out bool parsed)) return parsed;
+            if (text.Equals("SIM", StringComparison.OrdinalIgnoreCase) || text == "1") return true;
+            if (text.Equals("NÃO", StringComparison.OrdinalIgnoreCase) || text.Equals("NAO", StringComparison.OrdinalIgnoreCase) || text == "0") return false;
+
+            return defaultValue;
+        }
+
+        #endregion Helpers de Data e Conversão
     }
 }

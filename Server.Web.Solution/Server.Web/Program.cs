@@ -1,4 +1,5 @@
 ﻿using Blazored.LocalStorage;
+using Financial.Analyzer.Contracts.Constants;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Localization;
 using NLog.Extensions.Logging;
@@ -9,62 +10,81 @@ using System.Globalization;
 
 var builder = WebApplication.CreateBuilder(args);
 
-#region 1. Configurações de Infraestrutura (Logging e Kestrel)
+#region 1. Configurações de Infraestrutura (Logging, Variáveis e Kestrel)
 
 builder.Logging.AddNLog();
 
+builder.Configuration.AddEnvironmentVariables();
+
 var configuration = builder.Configuration;
 
-// Recuperação de valores do AppSettings
-var apiBaseAddress = configuration["ConnectionSettings:ApiBaseAddress"]
-    ?? throw new InvalidOperationException("ApiBaseAddress não configurado.");
+// Resolve a URL base da API tratando strings vazias ("") vindas do appsettings.json base
+string apiBaseAddress = new[]
+{
+    configuration["WEB_ConnectionSettings:ApiBaseAddress"],
+    configuration["ConnectionSettings:ApiBaseAddress"],
+    "http://localhost:5020"
+}.First(v => !string.IsNullOrWhiteSpace(v))!;
 
-var bindPort = int.Parse(configuration["ConnectionSettings:BindPort"] ?? "5021");
+int bindPort = int.TryParse(configuration["ConnectionSettings:BindPort"], out int parsedPort) && parsedPort > 0
+    ? parsedPort
+    : 5021;
 
-// Configuração do servidor Kestrel
 builder.WebHost.ConfigureKestrel(options =>
 {
     options.ListenAnyIP(bindPort);
 });
 
-// Suporte para Web Assets estáticos em ambiente de produção
 if (!builder.Environment.IsDevelopment())
 {
     builder.WebHost.UseStaticWebAssets();
 }
 
-#endregion 1. Configurações de Infraestrutura (Logging e Kestrel)
+#endregion 1. Configurações de Infraestrutura
 
-#region 2. Injeção de Dependências (Services)
+#region 2. Injeção de Dependências (Blazor, Typed HttpClient e Serviços)
 
-// Componentes do Razor e Interactive Server
 builder.Services.AddRazorComponents()
     .AddInteractiveServerComponents();
 
-// Configuração de limites para SignalR (upload de arquivos)
+// Limite de mensagens SignalR alinhado à constante compartilhada de upload (20 MB)
 builder.Services.Configure<Microsoft.AspNetCore.SignalR.HubOptions>(options =>
 {
-    options.MaximumReceiveMessageSize = 20 * 1024 * 1024; // 20MB
+    options.MaximumReceiveMessageSize = FinancialDomainConstants.MaxUploadFileSizeBytes;
 });
 
-// Registro do HttpClient para comunicação com a API Backend
-builder.Services.AddScoped(_ => new HttpClient { BaseAddress = new Uri(apiBaseAddress) });
+// Typed HttpClient gerenciado por IHttpClientFactory (evita exaustão de sockets e respeita renovação de DNS)
+builder.Services.AddHttpClient<IFinancialService, FinancialService>(client =>
+{
+    client.BaseAddress = new Uri(apiBaseAddress);
+    // Timeout estendido para acomodar processamento em lote de modelos de IA locais (ex.: DeepSeek)
+    client.Timeout = TimeSpan.FromMinutes(3);
+});
 
-// Registro dos Serviços de Aplicação (Padronizados com Interface)
+// Cliente nomeado para o Simulador de Erros (diagnóstico)
+builder.Services.AddHttpClient("FinancialApi", client =>
+{
+    client.BaseAddress = new Uri(apiBaseAddress);
+    client.Timeout = TimeSpan.FromSeconds(30);
+});
+
 builder.Services.AddScoped<IFileService, FileService>();
-builder.Services.AddScoped<IFinancialService, FinancialService>();
 builder.Services.AddScoped<IAlertService, AlertService>();
-
-// Bibliotecas de terceiros
 builder.Services.AddBlazoredLocalStorage();
 
-#endregion 2. Injeção de Dependências (Services)
+#endregion 2. Injeção de Dependências
 
 var app = builder.Build();
 
-#region 3. Pipeline de Requisições HTTP (Middlewares)
+#region 3. Pipeline de Requisições HTTP
 
-// Configuração de Localização (pt-BR)
+// Headers de Proxy (Nginx/Docker) aplicados no início do pipeline
+app.UseForwardedHeaders(new ForwardedHeadersOptions
+{
+    ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto
+});
+
+// Cultura pt-BR consistente para formatação monetária (R$) e datas
 var supportedCultures = new[] { new CultureInfo("pt-BR") };
 app.UseRequestLocalization(new RequestLocalizationOptions
 {
@@ -73,31 +93,22 @@ app.UseRequestLocalization(new RequestLocalizationOptions
     SupportedUICultures = supportedCultures
 });
 
-// Ajuste global de cultura para Threads
 CultureInfo.DefaultThreadCurrentCulture = supportedCultures[0];
 CultureInfo.DefaultThreadCurrentUICulture = supportedCultures[0];
 
-// Tratamento de Erros e Segurança em Produção
 if (!app.Environment.IsDevelopment())
 {
     app.UseExceptionHandler("/Error", createScopeForErrors: true);
     app.UseHsts();
 }
 
-// Headers de Proxy (necessário para Nginx/Docker)
-app.UseForwardedHeaders(new ForwardedHeadersOptions
-{
-    ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto
-});
-
 app.UseHttpsRedirection();
 app.UseStaticFiles();
 app.UseAntiforgery();
 
-// Mapeamento dos Componentes Blazor
 app.MapRazorComponents<App>()
    .AddInteractiveServerRenderMode();
 
-#endregion 3. Pipeline de Requisições HTTP (Middlewares)
+#endregion 3. Pipeline de Requisições HTTP
 
 app.Run();

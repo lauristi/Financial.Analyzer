@@ -1,109 +1,63 @@
-﻿@using Server.Web.Services.Models.GroupedModel
+﻿@namespace Server.Web.Components.Shared
 
-<div class="dashboard-scroll-container">
-    <div class="dashboard-list">
-        @if (Data != null && Data.Any())
-        {
+<div class="fa-dashboard">
+    @* KPIs Compactos no Topo *@
+    <div class="fa-kpi-grid">
+        <div class="fa-kpi-card kpi-credit">
+            <span class="fa-kpi-label">Entradas</span>
+            <span class="fa-kpi-value tabular-nums">@TotalCredits.ToString("C")</span>
+        </div>
+        <div class="fa-kpi-card kpi-debit">
+            <span class="fa-kpi-label">Saídas</span>
+            <span class="fa-kpi-value tabular-nums">@TotalDebits.ToString("C")</span>
+        </div>
+        <div class="fa-kpi-card kpi-net">
+            <span class="fa-kpi-label">Saldo Líquido</span>
+            <span class="fa-kpi-value tabular-nums @(NetBalance >= 0 ? "text-credit" : "text-debit")">@NetBalance.ToString("C")</span>
+        </div>
+        <div class="fa-kpi-card kpi-review">
+            <span class="fa-kpi-label">Pendências / IA</span>
+            <span class="fa-kpi-value tabular-nums">@PendingCount <small class="fa-kpi-sub">/ @AiClassifiedCount IA</small></span>
+        </div>
+    </div>
+
+    @* Lista de Categorias com Barra Proporcional Suave *@
+    @if (Data != null && Data.Any())
+    {
+        <div class="fa-category-list">
             @foreach (var item in Data)
             {
-                <div class="dashboard-card @GetCardCssClass(item.Category)">
-                    <div class="card-info">
-                        <i class="bi @GetCategoryIcon(item.Category) me-2"></i>
-                        <span class="card-title">@item.Category</span>
+                var tone = GetCategoryTone(item);
+                var sharePercent = GetSharePercent(item);
+
+                <div class="fa-category-row @tone">
+                    <div class="fa-category-main">
+                        <div class="fa-category-title-line">
+                            <span class="fa-category-dot" aria-hidden="true"></span>
+                            <span class="fa-category-name">@item.Category</span>
+                            @if (item.TransactionCount > 0)
+                            {
+                                <span class="fa-category-count">@item.TransactionCount @(item.TransactionCount == 1 ? "item" : "itens")</span>
+                            }
+                        </div>
+                        <div class="fa-progress-track">
+                            <div class="fa-progress-bar" style="width: @sharePercent.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture)%"></div>
+                        </div>
                     </div>
-                    <span class="value-display">@item.Total.ToString("C")</span>
+
+                    <div class="fa-category-figures tabular-nums">
+                        <span class="fa-category-amount">@item.Total.ToString("C")</span>
+                        <span class="fa-category-share">@sharePercent.ToString("0.0")%</span>
+                    </div>
                 </div>
             }
-        }
-        else
-        {
-            <div class="dashboard-card card-blue">
-                <div class="card-info">
-                    <i class="bi bi-info-circle me-2"></i>
-                    <span class="card-title">Sem dados</span>
-                </div>
-                <span class="value-display">R$ 0,00</span>
-            </div>
-        }
-    </div>
+        </div>
+    }
+    else
+    {
+        <div class="fa-empty-state">
+            <p class="mb-1 fw-semibold">Nenhum extrato processado ainda</p>
+            <p class="mb-0">Envie um ou mais extratos CSV no Passo 1 ou uma pré-planilha revisada no Passo 2 para visualizar o resumo.</p>
+        </div>
+    }
 </div>
-
-<style>
-    /* Container para controlar a rolagem e otimizar o espaço */
-    .dashboard-scroll-container {
-        max-height: 400px;
-        overflow-y: auto;
-        padding-right: 4px;
-    }
-
-        /* Estilização sutil da barra de rolagem */
-        .dashboard-scroll-container::-webkit-scrollbar {
-            width: 5px;
-        }
-
-        .dashboard-scroll-container::-webkit-scrollbar-thumb {
-            background-color: #bbbbbb;
-            border-radius: 3px;
-        }
-
-    /* Lista vertical empilhada */
-    .dashboard-list {
-        display: flex;
-        flex-direction: column;
-        gap: 6px; /* Espaçamento bem curto entre os cards */
-    }
-
-    /* Card Ultrafino e Horizontal (Single Line) */
-    .dashboard-card {
-        display: flex;
-        flex-direction: row; /* Força tudo na mesma linha */
-        align-items: center;
-        justify-content: space-between; /* Título à esquerda, Valor à direita */
-        padding: 6px 14px; /* Padding reduzido para deixar o card fino */
-        border-radius: 6px;
-        color: #ffffff;
-        font-weight: 600;
-        min-height: 36px; /* Altura mínima reduzida */
-        box-shadow: 0 1px 3px rgba(0,0,0,0.12);
-    }
-
-    .card-info {
-        display: flex;
-        align-items: center;
-        font-size: 0.82rem; /* Fonte levemente menor para caber mais itens */
-        text-transform: uppercase;
-        letter-spacing: 0.3px;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-    }
-
-    .card-title {
-        font-weight: 700;
-    }
-
-    .value-display {
-        font-size: 0.95rem; /* Fonte do valor ajustada para manter equilíbrio */
-        font-weight: 700;
-        white-space: nowrap;
-        margin-left: 8px;
-    }
-
-    /* Cores Mapeadas */
-    .card-green {
-        background-color: #28a745; /* CRÉDITO -> Verde */
-    }
-
-    .card-orange {
-        background-color: #fd7e14; /* MOVIMENTAÇÃO INTERNA -> Laranja */
-    }
-
-    .card-red {
-        background-color: #dc3545; /* RESGATE / SAQUE -> Vermelho */
-    }
-
-    .card-blue {
-        background-color: #0d6efd; /* TODO O RESTO -> Azul */
-    }
-</style>
-

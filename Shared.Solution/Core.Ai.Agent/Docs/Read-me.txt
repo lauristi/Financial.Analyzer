@@ -1,0 +1,92 @@
+﻿# Core.Ai.Agent — Hub Universal de IA (Local & Cloud)
+
+Biblioteca compartilhada e enxuta para intermediar requisições estruturadas (JSON) entre qualquer aplicação .NET 8 e modelos de IA **Locais** (Ollama / GPU com tuning explícito de VRAM) ou em **Nuvem** (Google Gemini e OpenAI/GPT via API Key).
+
+---
+
+## 1. Estrutura da Configuração (`AiSettings`)
+
+Cada modelo é compartimentado como um perfil independente dentro de `Profiles`, separando claramente `Deployment` (`Local` ou `Cloud`) e `Protocol` (`Ollama`, `Gemini` ou `OpenAI`):
+
+```json
+{
+  "AiSettings": {
+    "ActiveProfile": "QwenLocal",
+    "Profiles": {
+      "QwenLocal": {
+        "Deployment": "Local",
+        "Protocol": "Ollama",
+        "Endpoint": "http://192.168.0.220:11434",
+        "Model": "qwen2.5-coder:7b",
+        "TimeoutSeconds": 45,
+        "Temperature": 0.0,
+        "LocalTuning": {
+          "NumCtx": 4096,
+          "KeepAlive": "5m",
+          "DisableThinking": true,
+          "StripThinkTags": true
+        }
+      },
+      "DeepSeekLocal": {
+        "Deployment": "Local",
+        "Protocol": "Ollama",
+        "Endpoint": "http://192.168.0.220:11434",
+        "Model": "deepseek-r1:8b",
+        "TimeoutSeconds": 90,
+        "Temperature": 0.0,
+        "LocalTuning": {
+          "NumCtx": 4096,
+          "KeepAlive": "5m",
+          "DisableThinking": true,
+          "StripThinkTags": true
+        }
+      },
+      "GeminiFlash": {
+        "Deployment": "Cloud",
+        "Protocol": "Gemini",
+        "ApiKey": "SUA_CHAVE_GEMINI",
+        "Model": "gemini-1.5-flash",
+        "TimeoutSeconds": 30
+      },
+      "Gpt4oMini": {
+        "Deployment": "Cloud",
+        "Protocol": "OpenAI",
+        "ApiKey": "SUA_CHAVE_OPENAI",
+        "Model": "gpt-4o-mini",
+        "TimeoutSeconds": 30
+      }
+    }
+  }
+}
+```
+
+> **Otimização para GPU Local (6 GB VRAM):** `LocalTuning.NumCtx = 4096` impede que o Ollama pré-aloque 64K+ de KV-Cache (o que estouraria a VRAM e degradaria para CPU).
+
+---
+
+## 2. Registro no `Program.cs`
+
+```csharp
+builder.Services.AddAiAgentConfiguration(builder.Configuration);
+```
+
+---
+
+## 3. Uso via Interface Comum (`IAiCoreAgentService`)
+
+```csharp
+// Usa automaticamente o ActiveProfile configurado:
+var result = await _aiAgent.ProcessBatchAsync<Transacao, CategoriaResult>(
+    inputs: itens,
+    systemPrompt: prompt,
+    textExtractor: x => x.Descricao,
+    cancellationToken: ct);
+
+// Ou seleciona outro perfil especificamente nesta chamada:
+var resultCloud = await _aiAgent.ProcessBatchAsync<Transacao, CategoriaResult>(
+    inputs: itens,
+    systemPrompt: prompt,
+    textExtractor: x => x.Descricao,
+    cancellationToken: ct,
+    profileName: "GeminiFlash");
+```

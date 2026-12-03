@@ -1,157 +1,262 @@
 ﻿using Core.Ai.Agent.Models;
 using Core.Ai.Agent.Services.Interfaces;
+using Financial.Analyzer.Contracts.Constants;
+using Financial.Analyzer.Contracts.Models;
+using Microsoft.Extensions.Logging;
+using Server.Api.Infrastructure.Interface;
 using Server.Api.Models;
 using Server.Api.Orchestration.Interface;
-using Server.Api.Services.Interfaces;
 
 namespace Server.Api.Services
 {
+    /// <summary>
+    /// Executa a inteligência financeira em duas camadas:
+    /// 1) Determinística (regras da planilha expenses.xlsx com normalização sem acentos e prioridade por especificidade);
+    /// 2) Probabilística (IA via Core.Ai.Agent apenas para itens pendentes).
+    /// Também detecta duplicidades, consolida o Dashboard e sugere novas regras para expenses.xlsx.
+    /// </summary>
     public class FinancialIntelligenceService : IFinancialIntelligenceService
     {
-        private readonly IExpenseService _expenseService;
+        private const string FinancialAnalystSystemPrompt = """
+            Atue como um analista financeiro sênior. Você receberá uma lista numerada de descrições de transações bancárias.
+            Analise cada item e retorne estritamente um array JSON com a mesma quantidade e ordem dos itens enviados, contendo objetos com:
+            - "SuggestedCategory": string contendo a categoria sugerida em maiúsculas (Ex: MERCADO, FARMACIA, ALUGUEL, LAZER, TRANSPORTE, ASSINATURAS, RESTAURANTE).
+            - "ConfidenceLevel": valor numérico decimal entre 0.0 e 1.0 representando o nível de certeza.
+            - "Reasoning": string explicativa curta (máximo 120 caracteres) do porquê da categoria.
+            Não adicione textos explicativos ou blocos de Markdown fora do array JSON.
+            """;
+
         private readonly IAiCoreAgentService _aiAgentService;
+        private readonly IDataSanitizerService _sanitizer;
+        private readonly ILogger<FinancialIntelligenceService> _logger;
 
         public FinancialIntelligenceService(
-            IExpenseService expenseService,
-            IAiCoreAgentService aiAgentService)
+            IAiCoreAgentService aiAgentService,
+            IDataSanitizerService sanitizer,
+            ILogger<FinancialIntelligenceService> logger)
         {
-            _expenseService = expenseService;
             _aiAgentService = aiAgentService ?? throw new ArgumentNullException(nameof(aiAgentService));
+            _sanitizer = sanitizer ?? throw new ArgumentNullException(nameof(sanitizer));
+            _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         }
 
         public StatementResponse AnalyzeSpending(List<SpendingData> extractedTransactions, List<Expense> expenses)
         {
             var statementResponse = new StatementResponse();
 
+            // Pré-normaliza e ordena as regras por tamanho decrescente de Origin para que
+            // regras mais específicas (ex.: "UBER EATS") tenham precedência sobre genéricas ("UBER").
+            var normalizedRules = expenses
+                .Where(e => !string.IsNullOrWhiteSpace(e.Origin))
+                .Select(e => (Rule: e, NormalizedOrigin: _sanitizer.NormalizeForComparison(e.Origin)))
+                .Where(x => !string.IsNullOrEmpty(x.NormalizedOrigin))
+                .OrderByDescending(x => x.NormalizedOrigin.Length)
+                .ToList();
+
             foreach (var item in extractedTransactions)
             {
-                if (string.IsNullOrWhiteSpace(item.Subject)) continue;
+                if (string.IsNullOrWhiteSpace(item.Subject))
+                    continue;
 
-                string subjectUpper = item.Subject.ToUpper().Trim();
+                string subjectNormalized = _sanitizer.NormalizeForComparison(item.Subject);
 
-                // 1. O sinal monetário original define se é Crédito ou Débito do banco
+                // 1. O sinal original define se a transação representa entrada (Crédito) ou saída (Débito)
                 item.IsCredit = item.Value > 0;
 
-                // 2. Busca correspondência na planilha de regras (expenses.xls)
-                var matchedExpense = DetermineExpenseRule(subjectUpper, expenses);
+                // 2. Busca correspondência normalizada (sem acento/caixa) na planilha de regras
+                var matched = normalizedRules.FirstOrDefault(r =>
+                    subjectNormalized.Contains(r.NormalizedOrigin, StringComparison.Ordinal));
 
-                if (matchedExpense != null)
+                if (matched.Rule != null)
                 {
-                    item.Category = matchedExpense.Group;
-                    item.CategoryOwner = matchedExpense.SubGroup;
-                    item.SourceRule = "Regra Local (Planilha)";
+                    item.Category = matched.Rule.Group;
+                    item.CategoryOwner = matched.Rule.SubGroup;
+                    item.SourceRule = FinancialDomainConstants.SourceRuleLocal;
                 }
                 else
                 {
-                    // Não mapeado no Excel -> Fica pendente para a IA analisar
-                    item.Category = "???";
-                    item.SourceRule = "Pendente de Classificação";
+                    item.Category = FinancialDomainConstants.PendingCategory;
+                    item.SourceRule = FinancialDomainConstants.SourceRulePending;
                 }
 
-                // 3. Calculo do Score de impacto
+                // 3. Score de impacto financeiro baseado no valor absoluto
                 item.Score = CalculateFinancialImpactScore(item.Value);
 
-                // 4. Padroniza o valor de saída para exibição visual no relatório
-                if (!item.IsCredit)
-                {
-                    item.Value = -Math.Abs(item.Value);
-                }
+                // 4. Padroniza débitos com sinal negativo para soma líquida consistente no Dashboard
+                item.Value = item.IsCredit ? Math.Abs(item.Value) : -Math.Abs(item.Value);
             }
 
             statementResponse.SpendingDataList = extractedTransactions;
             return statementResponse;
         }
 
-        public async Task<List<SpendingData>> AnalyzeSpendingUsingIAAsync(List<SpendingData> spendingList, CancellationToken ct = default)
+        public int MarkPossibleDuplicates(List<SpendingData> spendingList)
         {
-            // Filtra apenas o que não foi mapeado pelo Excel e não é Movimentação Interna
+            if (spendingList == null || spendingList.Count <= 1)
+                return 0;
+
+            // Agrupa por chave financeira (Data + Banco + Descrição Normalizada + Valor)
+            // para sinalizar sobreposição quando o usuário sobe múltiplos CSVs.
+            var seenKeys = new HashSet<string>(StringComparer.Ordinal);
+            int duplicatesCount = 0;
+
+            foreach (var item in spendingList)
+            {
+                string key = $"{item.Date}|{item.Bank}|{_sanitizer.NormalizeForComparison(item.Subject)}|{item.Value:F2}";
+
+                if (!seenKeys.Add(key))
+                {
+                    item.IsPossibleDuplicate = true;
+                    duplicatesCount++;
+                }
+            }
+
+            if (duplicatesCount > 0)
+            {
+                _logger.LogWarning("Detectadas {Count} possíveis transações duplicadas na importação.", duplicatesCount);
+            }
+
+            return duplicatesCount;
+        }
+
+        public async Task<(List<SpendingData> Items, string? FallbackReason)> AnalyzeSpendingUsingIAAsync(
+            List<SpendingData> spendingList,
+            CancellationToken cancellationToken = default)
+        {
             var pendingItems = spendingList
-                .Where(s => (s.Category == "???" || string.IsNullOrWhiteSpace(s.Category)) &&
-                            s.Category?.ToUpper() != "MOVIMENTACAO INTERNA")
+                .Where(s =>
+                    (s.Category == FinancialDomainConstants.PendingCategory || string.IsNullOrWhiteSpace(s.Category)) &&
+                    !_sanitizer.NormalizeForComparison(s.Category).Equals(FinancialDomainConstants.InternalTransferCategory, StringComparison.Ordinal))
                 .ToList();
 
-            if (!pendingItems.Any())
-                return spendingList;
-
-            try
+            if (pendingItems.Count == 0)
             {
-                string systemPrompt = """
-                Atue como um analista financeiro sênior. Você receberá uma lista de descrições de transações bancárias.
-                Analise cada item e retorne estritamente um array JSON contendo objetos com as seguintes propriedades:
-
-                - "SuggestedCategory": string contendo a categoria sugerida (Ex: MERCADO, FARMACIA, ALUGUEL, LAZER, TRANSPORTE, etc).
-                - "ConfidenceLevel": um valor numérico decimal entre 0.0 e 1.0 representando o nível de certeza.
-                - "Reasoning": string explicativa curta do porquê da categoria.
-
-                Não adicione textos explicativos ou blocos de Markdown fora do array JSON.
-                """;
-
-                AiAgentResponse<AiTransactionResult> aiResponse = await _aiAgentService.ProcessBatchAsync<SpendingData, AiTransactionResult>(
-                    inputs: pendingItems,
-                    systemPrompt: systemPrompt,
-                    textExtractor: x => x.Subject ?? "Transação desconhecida",
-                    cancellationToken: ct
-                );
-
-                if (!aiResponse.IsSuccess)
-                {
-                    throw new Exception(aiResponse.ErrorMessage);
-                }
-
-                var aiResults = aiResponse.Data.ToList();
-
-                for (int i = 0; i < pendingItems.Count; i++)
-                {
-                    if (i < aiResults.Count)
-                    {
-                        var result = aiResults[i];
-                        var item = pendingItems[i];
-
-                        item.Category = result.SuggestedCategory;
-                        item.ConfidenceLevel = result.ConfidenceLevel;
-                        item.IAExplanation = result.Reasoning;
-                        item.ProcessedByIA = true;
-                        item.SourceRule = "Usando Serviço de I.A.";
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                foreach (var item in pendingItems)
-                {
-                    item.SourceRule = "Erro no processamento IA";
-                    item.IAExplanation = ex.Message;
-                }
+                _logger.LogInformation("Nenhum item pendente para classificação via IA. Todas as transações foram cobertas por regras locais.");
+                return (spendingList, null);
             }
 
-            return spendingList;
+            // Agrupa por descrição normalizada para enviar cada estabelecimento/descrição apenas 1 vez à IA,
+            // reduzindo drasticamente o volume de tokens e o tempo de inferência.
+            var groupedPending = pendingItems
+                .GroupBy(item => _sanitizer.NormalizeForComparison(item.Subject))
+                .ToList();
+
+            var representativeItems = groupedPending.Select(g => g.First()).ToList();
+
+            _logger.LogInformation(
+                "Enviando {UniqueCount} descrições únicas (de {PendingCount} transações pendentes) para classificação por IA.",
+                representativeItems.Count,
+                pendingItems.Count);
+
+            AiAgentResponse<AiTransactionResult> aiResponse = await _aiAgentService.ProcessBatchAsync<SpendingData, AiTransactionResult>(
+                inputs: representativeItems,
+                systemPrompt: FinancialAnalystSystemPrompt,
+                textExtractor: x => x.Subject ?? "Transação desconhecida",
+                cancellationToken: cancellationToken);
+
+            if (!aiResponse.IsSuccess)
+            {
+                string reason = aiResponse.IsUnavailable
+                    ? aiResponse.ErrorMessage
+                    : aiResponse.IsTimeout
+                        ? $"Tempo limite excedido pelo provedor de IA: {aiResponse.ErrorMessage}"
+                        : aiResponse.ErrorMessage;
+
+                _logger.LogWarning(
+                    "Fallback de IA acionado (Motivo: {ReasonType}). Detalhe: {Message}",
+                    aiResponse.FailureReason,
+                    aiResponse.ErrorMessage);
+
+                return (spendingList, reason);
+            }
+
+            var aiResults = aiResponse.Data.ToList();
+
+            // Replica o resultado da IA de cada descrição única para todas as transações correspondentes
+            for (int i = 0; i < groupedPending.Count && i < aiResults.Count; i++)
+            {
+                var result = aiResults[i];
+                string resolvedCategory = string.IsNullOrWhiteSpace(result.SuggestedCategory)
+                    ? FinancialDomainConstants.PendingCategory
+                    : result.SuggestedCategory.Trim().ToUpperInvariant();
+
+                foreach (var item in groupedPending[i])
+                {
+                    item.Category = resolvedCategory;
+                    item.ConfidenceLevel = result.ConfidenceLevel;
+                    item.IAExplanation = result.Reasoning;
+                    item.ProcessedByIA = true;
+                    item.SourceRule = FinancialDomainConstants.SourceRuleAi;
+                }
+            }
+
+            return (spendingList, null);
         }
 
         public void GenerateDashboardTotals(StatementResponse processedData)
         {
-            processedData.Dashboard = processedData.SpendingDataList.GroupBy(x => x.Category ?? "Sem categoria")
-                                                               .Select(g => new FinancialDashboard{Category = g.Key,
-                                                                                                   Total= g.Sum(x => x.Value)
-                                                                                                  }).ToList();
+            processedData.Dashboard = processedData.SpendingDataList
+                .GroupBy(x => string.IsNullOrWhiteSpace(x.Category)
+                    ? FinancialDomainConstants.UncategorizedLabel
+                    : x.Category.Trim().ToUpperInvariant())
+                .Select(g => new FinancialDashboard
+                {
+                    Category = g.Key,
+                    Total = g.Sum(x => x.Value),
+                    TransactionCount = g.Count()
+                })
+                .OrderBy(d => d.Total) // Maiores gastos (mais negativos) primeiro; créditos ao final
+                .ToList();
         }
 
-        #region Helpers
-
-        private Expense? DetermineExpenseRule(string subjectUpper, List<Expense> expenses)
+        public List<SuggestedExpenseRule> ExtractSuggestedRules(List<SpendingData> reviewedItems, List<Expense> existingExpenses)
         {
-            return expenses.FirstOrDefault(e =>
-                !string.IsNullOrWhiteSpace(e.Origin) &&
-                subjectUpper.Contains(e.Origin.ToUpper().Trim()));
+            var existingNormalizedOrigins = existingExpenses
+                .Where(e => !string.IsNullOrWhiteSpace(e.Origin))
+                .Select(e => _sanitizer.NormalizeForComparison(e.Origin))
+                .Where(o => !string.IsNullOrEmpty(o))
+                .ToList();
+
+            // Considera apenas itens que receberam uma categoria válida (diferente de "???" / vazio)
+            // e cuja descrição ainda não é coberta por nenhuma regra vigente de expenses.xlsx.
+            return reviewedItems
+                .Where(item =>
+                    !string.IsNullOrWhiteSpace(item.Subject) &&
+                    !string.IsNullOrWhiteSpace(item.Category) &&
+                    item.Category.Trim() != FinancialDomainConstants.PendingCategory)
+                .Where(item =>
+                {
+                    string subjectNorm = _sanitizer.NormalizeForComparison(item.Subject);
+                    return !existingNormalizedOrigins.Any(origin => subjectNorm.Contains(origin, StringComparison.Ordinal));
+                })
+                .GroupBy(item => _sanitizer.NormalizeForComparison(item.Subject))
+                .Select(group =>
+                {
+                    var representative = group.First();
+                    return new SuggestedExpenseRule
+                    {
+                        Origin = representative.Subject!.Trim(),
+                        Group = representative.Category!.Trim().ToUpperInvariant(),
+                        SubGroup = representative.CategoryOwner?.Trim() ?? string.Empty,
+                        Occurrences = group.Count()
+                    };
+                })
+                .OrderByDescending(r => r.Occurrences)
+                .ThenBy(r => r.Origin, StringComparer.OrdinalIgnoreCase)
+                .ToList();
         }
 
-        private string CalculateFinancialImpactScore(decimal value)
+        private static string CalculateFinancialImpactScore(decimal value)
         {
             decimal absoluteValue = Math.Abs(value);
-            if (absoluteValue <= 50) return "BAIXO";
-            if (absoluteValue <= 150) return "MÉDIO";
-            return "ALTO";
-        }
 
-        #endregion Helpers
+            if (absoluteValue <= FinancialDomainConstants.LowScoreMaxValue)
+                return FinancialDomainConstants.ScoreLow;
+
+            if (absoluteValue <= FinancialDomainConstants.MediumScoreMaxValue)
+                return FinancialDomainConstants.ScoreMedium;
+
+            return FinancialDomainConstants.ScoreHigh;
+        }
     }
 }
