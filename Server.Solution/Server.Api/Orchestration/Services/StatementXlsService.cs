@@ -1008,15 +1008,112 @@ namespace Server.Api.Orchestration.Contracts
         }
 
         /// <summary>
-        /// Ajusta todas as colunas ao tamanho mínimo necessário para exibir o conteúdo sem folgas artificiais.
-        /// Em abas com fórmulas, deve ser chamado após Workbook.Calculate() para medir os valores calculados.
+        /// Ajusta todas as colunas ao tamanho mínimo real do conteúdo sem depender de fontes do SO.
+        /// Motivo: em containers Docker Linux (mcr.microsoft.com/dotnet/aspnet:8.0), a fonte "Segoe UI"
+        /// não está instalada e o AutoFitColumns() do EPPlus recorre a um fallback genérico que deixa
+        /// todas as colunas exageradamente largas.
+        /// Deve ser chamado após Workbook.Calculate() para medir os valores reais das fórmulas.
         /// </summary>
         private static void AutoFitMinimumWidth(ExcelWorksheet worksheet)
         {
             if (worksheet.Dimension == null)
                 return;
 
-            worksheet.Cells[worksheet.Dimension.Address].AutoFitColumns();
+            // Identifica linhas que possuem setas de filtro (Tabelas Excel ou AutoFilter) para reservar espaço da seta
+            var filterHeaderRows = new HashSet<int>();
+            foreach (var table in worksheet.Tables)
+            {
+                if (table.ShowFilter)
+                    filterHeaderRows.Add(table.Address.Start.Row);
+            }
+
+            if (worksheet.AutoFilter?.Address != null)
+            {
+                filterHeaderRows.Add(worksheet.AutoFilter.Address.Start.Row);
+            }
+
+            int startRow = worksheet.Dimension.Start.Row;
+            int endRow = worksheet.Dimension.End.Row;
+            int startCol = worksheet.Dimension.Start.Column;
+            int endCol = worksheet.Dimension.End.Column;
+
+            for (int col = startCol; col <= endCol; col++)
+            {
+                double maxWidth = 0;
+
+                for (int row = startRow; row <= endRow; row++)
+                {
+                    var cell = worksheet.Cells[row, col];
+                    string displayText = ResolveCellDisplayText(cell);
+                    if (string.IsNullOrEmpty(displayText))
+                        continue;
+
+                    double width = EstimateTextWidth(displayText, cell.Style.Font.Bold);
+
+                    if (filterHeaderRows.Contains(row))
+                        width += 2.8; // Espaço reservado para o botão dropdown do filtro
+
+                    if (width > maxWidth)
+                        maxWidth = width;
+                }
+
+                // Margem mínima de respiro (1.8) evita "###" em números sem desperdiçar largura
+                worksheet.Column(col).Width = Math.Clamp(Math.Round(maxWidth + 1.8, 2), 6.0, 65.0);
+            }
+        }
+
+        /// <summary>
+        /// Obtém o texto efetivamente exibido na célula (inclusive datas formatadas e valores calculados de fórmulas)
+        /// para estimar a largura mínima necessária de forma determinística entre Windows e Linux.
+        /// </summary>
+        private static string ResolveCellDisplayText(ExcelRange cell)
+        {
+            object? val = cell.Value;
+            if (val == null)
+                return string.Empty;
+
+            string format = cell.Style.Numberformat.Format ?? string.Empty;
+
+            if (val is DateTime dt)
+                return dt.ToString(ExcelLayoutConstants.DateDisplayFormat, PtBrCulture);
+
+            if (format.Equals(ExcelLayoutConstants.DateDisplayFormat, StringComparison.OrdinalIgnoreCase) && val is double oaDate)
+                return DateTime.FromOADate(oaDate).ToString(ExcelLayoutConstants.DateDisplayFormat, PtBrCulture);
+
+            if (format.Equals(ExcelThemeConstants.CurrencyFormat, StringComparison.OrdinalIgnoreCase))
+            {
+                if (val is decimal dec) return dec.ToString(ExcelLayoutConstants.CurrencyNumberFormat, PtBrCulture);
+                if (val is double dbl) return dbl.ToString(ExcelLayoutConstants.CurrencyNumberFormat, PtBrCulture);
+                if (val is int i) return i.ToString(ExcelLayoutConstants.CurrencyNumberFormat, PtBrCulture);
+                if (val is long l) return l.ToString(ExcelLayoutConstants.CurrencyNumberFormat, PtBrCulture);
+            }
+
+            if (format.Equals(ExcelLayoutConstants.PercentNumberFormat, StringComparison.OrdinalIgnoreCase) && val is double pct)
+                return pct.ToString(ExcelLayoutConstants.PercentNumberFormat, PtBrCulture);
+
+            return cell.Text?.Trim() ?? val.ToString()?.Trim() ?? string.Empty;
+        }
+
+        /// <summary>
+        /// Estima a largura de um texto em unidades de coluna do Excel para fonte proporcional (Segoe UI 10).
+        /// Considera pesos distintos para maiúsculas, dígitos, minúsculas e caracteres estreitos.
+        /// </summary>
+        private static double EstimateTextWidth(string text, bool isBold)
+        {
+            double width = 0;
+
+            foreach (char c in text)
+            {
+                width += c switch
+                {
+                    ' ' or '.' or ',' or ':' or ';' or '/' or '-' or 'i' or 'l' or 'I' or 'j' or 't' or '1' => 0.55,
+                    >= '0' and <= '9' => 0.95,
+                    _ when char.IsUpper(c) => 1.05,
+                    _ => 0.88
+                };
+            }
+
+            return isBold ? width * 1.08 : width;
         }
 
         #endregion Helpers Visuais (Paleta Pastel)

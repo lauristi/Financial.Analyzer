@@ -256,6 +256,12 @@ public class FinancialWorkflowTests
 
         Assert.Equal(ExcelHorizontalAlignment.Left, sheet.Cells[1, ExcelLayoutConstants.FinalColumns.CategoryOwner].Style.HorizontalAlignment);
         Assert.Equal(ExcelHorizontalAlignment.Left, sheet.Cells[2, ExcelLayoutConstants.FinalColumns.CategoryOwner].Style.HorizontalAlignment);
+
+        // Valida larguras compactas e determinísticas (independentes de fontes do SO no Docker Linux)
+        Assert.InRange(sheet.Column(ExcelLayoutConstants.FinalColumns.Date).Width, 9.0, 13.0);
+        Assert.InRange(sheet.Column(ExcelLayoutConstants.FinalColumns.Bank).Width, 8.0, 12.0);
+        Assert.InRange(sheet.Column(ExcelLayoutConstants.FinalColumns.Value).Width, 9.0, 15.0);
+        Assert.InRange(sheet.Column(ExcelLayoutConstants.FinalColumns.Score).Width, 8.0, 12.0);
     }
 
     [Fact]
