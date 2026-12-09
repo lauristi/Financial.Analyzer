@@ -23,19 +23,24 @@ pipeline {
         stage('02- Build & Deploy API') {
             steps {
                 script {
-                    // 1. Garante a pasta de persistência no Host Linux com permissão de escrita para o usuário não-root do container (UID 1654)
-                    sh """
-                        mkdir -p ${DATA_PATH}/Archives
-                        chown -R ${DOTNET_APP_UID}:${DOTNET_APP_UID} ${DATA_PATH}/Archives || chmod 775 ${DATA_PATH}/Archives
-                    """
+                    // 1. Garante que a pasta de persistência exista no Host Linux
+                    sh "mkdir -p ${DATA_PATH}/Archives"
 
                     // 2. Build da imagem da API (inclui Financial.Analyzer.Contracts e Shared.Solution)
                     sh "docker build --no-cache -t ${API_NAME}:latest -f Dockerfile ."
 
-                    // 3. Parada e remoção segura do container anterior
+                    // 3. Ajusta o dono do volume Archives para o UID 1654 (usuário não-root "app") sem depender de sudo no Jenkins
+                    sh """
+                        docker run --rm --user 0 \
+                        -v ${DATA_PATH}/Archives:/app/Archives \
+                        --entrypoint chown \
+                        ${API_NAME}:latest -R ${DOTNET_APP_UID}:${DOTNET_APP_UID} /app/Archives
+                    """
+
+                    // 4. Parada e remoção segura do container anterior
                     sh "docker stop ${API_NAME} || true && docker rm ${API_NAME} || true"
 
-                    // 4. Execução do container com volume persistente de Archives e segredos somente leitura
+                    // 5. Execução do container com volume persistente de Archives e segredos somente leitura
                     sh """
                         docker run -d \
                         --name ${API_NAME} \

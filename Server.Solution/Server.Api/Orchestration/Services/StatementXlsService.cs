@@ -9,13 +9,16 @@ using Server.Api.Orchestration.Interface;
 using Server.Api.Parsers;
 using System.Drawing;
 using System.Globalization;
+using System.Text;
 
 namespace Server.Api.Orchestration.Contracts
 {
     /// <summary>
     /// Gera e lê as planilhas Excel (.xlsx) 100% em memória (stateless) utilizando EPPlus.
-    /// Aplica uma paleta pastel suave (<see cref="ExcelThemeConstants"/>) agrupando visualmente
-    /// blocos financeiros, metadados de IA e colunas de rastreabilidade.
+    /// Aplica uma paleta pastel suave (<see cref="ExcelThemeConstants"/>) e organiza a Planilha Final em:
+    /// 1) Resumo de Despesas na ordem prioritária + TOTAL GERAL;
+    /// 2) Resumo de Movimentações Financeiras (CREDITO, SAQUE, RESGATE);
+    /// 3) Grupos Abertos detalhados respeitando exatamente a mesma ordenação.
     /// </summary>
     public class StatementXlsService : IStatementXlsService
     {
@@ -113,7 +116,6 @@ namespace Server.Api.Orchestration.Contracts
                 AutoFitWithPadding(worksheet, headers.Length, extraPadding: 3.5);
             }
 
-            // Mantém largura controlada para a justificativa longa da IA e coluna de controle discreta
             worksheet.Column(ExcelLayoutConstants.PreFormColumns.IaExplanation).Width = 48;
             worksheet.Column(ExcelLayoutConstants.PreFormColumns.IaExplanation).Style.WrapText = true;
             worksheet.Column(ExcelLayoutConstants.PreFormColumns.FinancialType).Width = 8;
@@ -211,24 +213,108 @@ namespace Server.Api.Orchestration.Contracts
             ExcelWorksheet outSheet = outputPackage.Workbook.Worksheets.Add(ExcelLayoutConstants.FinalSheetName);
             ApplyBaseWorksheetStyle(outSheet);
 
-            var groupedData = statementResponse.SpendingDataList
-                .OrderBy(x => x.Category)
-                .ThenBy(x => ParseTransactionDateOrMin(x.Date))
-                .GroupBy(x => string.IsNullOrWhiteSpace(x.Category)
-                    ? FinancialDomainConstants.UncategorizedLabel
-                    : x.Category.Trim());
+            // Agrupa todos os lançamentos pela chave canônica da categoria (normalizada sem acento/plural especial)
+            var groupsByCanonicalKey = statementResponse.SpendingDataList
+                .GroupBy(x => NormalizeCategoryCanonicalKey(x.Category))
+                .ToDictionary(
+                    g => g.Key,
+                    g => g.OrderBy(x => ParseTransactionDateOrMin(x.Date)).ToList(),
+                    StringComparer.Ordinal);
+
+            // Monta a lista de despesas do Bloco 1: 7 grupos fixos na ordem obrigatória + eventuais outras despesas
+            var fixedExpenses = ExcelLayoutConstants.PrimaryExpenseGroupOrder.ToList();
+            var movementSet = ExcelLayoutConstants.FinancialMovementGroupOrder.ToHashSet(StringComparer.Ordinal);
+            var fixedExpenseSet = fixedExpenses.ToHashSet(StringComparer.Ordinal);
+            string internalTransferKey = NormalizeCategoryCanonicalKey(FinancialDomainConstants.InternalTransferCategory);
+
+            var extraExpenseKeys = groupsByCanonicalKey.Keys
+                .Where(k => !fixedExpenseSet.Contains(k) && !movementSet.Contains(k) && k != internalTransferKey)
+                .OrderBy(k => k, StringComparer.Ordinal)
+                .ToList();
+
+            var expenseSummaryOrder = fixedExpenses.Concat(extraExpenseKeys).ToList();
+            var movementSummaryOrder = ExcelLayoutConstants.FinancialMovementGroupOrder.ToList();
+
+            // Guarda o número da linha de resumo de cada categoria para vincular a fórmula ao subtotal do grupo aberto
+            var summaryRowByKey = new Dictionary<string, int>(StringComparer.Ordinal);
 
             int currentRow = 1;
 
-            foreach (var group in groupedData)
+            // =========================================================================
+            // BLOCO 1: RESUMO TOTALIZADO DE DESPESAS (Ordem fixa + eventuais extras + TOTAL GERAL)
+            // =========================================================================
+            CreateSummarySectionHeader(
+                outSheet,
+                currentRow,
+                sectionTitle: "RESUMO DE DESPESAS POR GRUPO",
+                bgColor: ExcelThemeConstants.HeaderFinanceBg,
+                textColor: ExcelThemeConstants.HeaderFinanceText);
+            currentRow++;
+
+            int expenseSummaryStartRow = currentRow;
+            for (int i = 0; i < expenseSummaryOrder.Count; i++)
             {
-                CreateFinalGroupHeader(outSheet, currentRow, group.Key.ToUpperInvariant());
+                string key = expenseSummaryOrder[i];
+                int itemCount = groupsByCanonicalKey.TryGetValue(key, out var list) ? list.Count : 0;
+
+                summaryRowByKey[key] = currentRow;
+                WriteSummaryRow(outSheet, currentRow, key, itemCount, isAlternateRow: i % 2 == 1);
+                currentRow++;
+            }
+
+            int expenseSummaryEndRow = currentRow - 1;
+            WriteGrandTotalRow(outSheet, currentRow, "TOTAL GERAL", expenseSummaryStartRow, expenseSummaryEndRow);
+            currentRow += 2; // Espaço visual entre Bloco 1 e Bloco 2
+
+            // =========================================================================
+            // BLOCO 2: RESUMO DE MOVIMENTAÇÕES FINANCEIRAS (CRÉDITOS, SAQUES E RESGATES)
+            // =========================================================================
+            CreateSummarySectionHeader(
+                outSheet,
+                currentRow,
+                sectionTitle: "CRÉDITOS, SAQUES E RESGATES",
+                bgColor: ExcelThemeConstants.HeaderRulesBg,
+                textColor: ExcelThemeConstants.HeaderRulesText);
+            currentRow++;
+
+            for (int i = 0; i < movementSummaryOrder.Count; i++)
+            {
+                string key = movementSummaryOrder[i];
+                int itemCount = groupsByCanonicalKey.TryGetValue(key, out var list) ? list.Count : 0;
+
+                summaryRowByKey[key] = currentRow;
+                WriteSummaryRow(outSheet, currentRow, FormatMovementDisplayLabel(key), itemCount, isAlternateRow: i % 2 == 1, isMovementBlock: true);
+                currentRow++;
+            }
+
+            currentRow += 2; // Espaço visual antes dos Grupos Abertos
+
+            // =========================================================================
+            // BLOCO 3: GRUPOS ABERTOS (Detalhamento na ordem prioritária exata)
+            // Ordem: 7 despesas fixas -> demais despesas -> CREDITO/SAQUE/RESGATE -> MOVIMENTACAO INTERNA
+            // =========================================================================
+            var openGroupsOrder = expenseSummaryOrder
+                .Concat(movementSummaryOrder)
+                .Concat(groupsByCanonicalKey.ContainsKey(internalTransferKey) ? new[] { internalTransferKey } : Array.Empty<string>())
+                .Where(k => groupsByCanonicalKey.ContainsKey(k) && groupsByCanonicalKey[k].Count > 0)
+                .ToList();
+
+            var subtotalRowByKey = new Dictionary<string, int>(StringComparer.Ordinal);
+            bool isFirstOpenGroup = true;
+
+            foreach (string key in openGroupsOrder)
+            {
+                var groupItems = groupsByCanonicalKey[key];
+                string displayTitle = FormatMovementDisplayLabel(key);
+
+                CreateFinalGroupHeader(outSheet, currentRow, displayTitle, includeColumnTitles: isFirstOpenGroup);
+                isFirstOpenGroup = false;
                 currentRow++;
 
                 int startRow = currentRow;
                 int indexInGroup = 0;
 
-                foreach (var item in group)
+                foreach (var item in groupItems)
                 {
                     outSheet.Row(currentRow).Height = ExcelThemeConstants.DataRowHeight;
 
@@ -248,13 +334,30 @@ namespace Server.Api.Orchestration.Contracts
                 }
 
                 CreateFinalGroupSummary(outSheet, startRow, currentRow);
+                subtotalRowByKey[key] = currentRow;
+
                 currentRow += 2;
+            }
+
+            // Vincula as células de valor dos Blocos 1 e 2 via fórmula direta aos subtotais dos Grupos Abertos
+            string valueColLetter = ExcelCellAddress.GetColumnLetter(ExcelLayoutConstants.FinalColumns.Value);
+            foreach (var (key, summaryRow) in summaryRowByKey)
+            {
+                var cell = outSheet.Cells[summaryRow, ExcelLayoutConstants.FinalColumns.Value];
+                if (subtotalRowByKey.TryGetValue(key, out int subtotalRow))
+                {
+                    cell.Formula = $"={valueColLetter}{subtotalRow}";
+                }
+                else
+                {
+                    cell.Value = 0m;
+                }
             }
 
             if (outSheet.Dimension != null)
             {
                 AutoFitWithPadding(outSheet, ExcelLayoutConstants.FinalColumns.Score, extraPadding: 3.5);
-                outSheet.Column(ExcelLayoutConstants.FinalColumns.Value).Width = Math.Max(outSheet.Column(ExcelLayoutConstants.FinalColumns.Value).Width, 17);
+                outSheet.Column(ExcelLayoutConstants.FinalColumns.Value).Width = Math.Max(outSheet.Column(ExcelLayoutConstants.FinalColumns.Value).Width, 18);
             }
 
             // Aba adicional: Novas Regras Sugeridas (pronta para copiar/colar em expenses.xlsx)
@@ -283,17 +386,112 @@ namespace Server.Api.Orchestration.Contracts
             worksheet.View.ShowGridLines = true;
         }
 
+        private static void CreateSummarySectionHeader(
+            ExcelWorksheet outSheet,
+            int row,
+            string sectionTitle,
+            Color bgColor,
+            Color textColor)
+        {
+            outSheet.Row(row).Height = ExcelThemeConstants.HeaderRowHeight;
+
+            var fullRow = outSheet.Cells[row, 1, row, ExcelLayoutConstants.FinalColumns.Score];
+            ApplySolidFill(fullRow, bgColor);
+            fullRow.Style.Font.Bold = true;
+            fullRow.Style.Font.Color.SetColor(textColor);
+            fullRow.Style.VerticalAlignment = ExcelVerticalAlignment.Center;
+            fullRow.Style.Border.Bottom.Style = ExcelBorderStyle.Thin;
+            fullRow.Style.Border.Bottom.Color.SetColor(ExcelThemeConstants.BorderHeader);
+
+            outSheet.Cells[row, ExcelLayoutConstants.FinalColumns.Subject].Value = sectionTitle;
+            outSheet.Cells[row, ExcelLayoutConstants.FinalColumns.Subject].Style.HorizontalAlignment = ExcelHorizontalAlignment.Left;
+
+            outSheet.Cells[row, ExcelLayoutConstants.FinalColumns.CategoryOwner].Value = "LANÇAMENTOS";
+            outSheet.Cells[row, ExcelLayoutConstants.FinalColumns.CategoryOwner].Style.HorizontalAlignment = ExcelHorizontalAlignment.Center;
+
+            outSheet.Cells[row, ExcelLayoutConstants.FinalColumns.Value].Value = "TOTAL";
+            outSheet.Cells[row, ExcelLayoutConstants.FinalColumns.Value].Style.HorizontalAlignment = ExcelHorizontalAlignment.Right;
+        }
+
+        private static void WriteSummaryRow(
+            ExcelWorksheet outSheet,
+            int row,
+            string label,
+            int itemCount,
+            bool isAlternateRow,
+            bool isMovementBlock = false)
+        {
+            outSheet.Row(row).Height = ExcelThemeConstants.DataRowHeight;
+
+            var range = outSheet.Cells[row, 1, row, ExcelLayoutConstants.FinalColumns.Score];
+            range.Style.VerticalAlignment = ExcelVerticalAlignment.Center;
+            range.Style.Border.Bottom.Style = ExcelBorderStyle.Thin;
+            range.Style.Border.Bottom.Color.SetColor(ExcelThemeConstants.BorderSoft);
+
+            if (isAlternateRow)
+            {
+                ApplySolidFill(range, ExcelThemeConstants.ZebraRowBg);
+            }
+
+            var labelCell = outSheet.Cells[row, ExcelLayoutConstants.FinalColumns.Subject];
+            labelCell.Value = label;
+            labelCell.Style.Font.Bold = true;
+            labelCell.Style.Font.Color.SetColor(itemCount > 0 ? ExcelThemeConstants.TextPrimary : ExcelThemeConstants.TextMuted);
+
+            var countCell = outSheet.Cells[row, ExcelLayoutConstants.FinalColumns.CategoryOwner];
+            countCell.Value = itemCount;
+            countCell.Style.HorizontalAlignment = ExcelHorizontalAlignment.Center;
+            countCell.Style.Font.Color.SetColor(ExcelThemeConstants.TextSecondary);
+
+            var valueCell = outSheet.Cells[row, ExcelLayoutConstants.FinalColumns.Value];
+            valueCell.Style.Numberformat.Format = ExcelThemeConstants.CurrencyFormat;
+            valueCell.Style.HorizontalAlignment = ExcelHorizontalAlignment.Right;
+            valueCell.Style.Font.Bold = true;
+            valueCell.Style.Font.Color.SetColor(
+                itemCount == 0
+                    ? ExcelThemeConstants.TextMuted
+                    : isMovementBlock
+                        ? ExcelThemeConstants.CreditText
+                        : ExcelThemeConstants.TextPrimary);
+        }
+
+        private static void WriteGrandTotalRow(ExcelWorksheet outSheet, int row, string label, int startRow, int endRow)
+        {
+            outSheet.Row(row).Height = ExcelThemeConstants.GroupHeaderRowHeight;
+
+            var range = outSheet.Cells[row, 1, row, ExcelLayoutConstants.FinalColumns.Score];
+            ApplySolidFill(range, ExcelThemeConstants.FinalSummaryBg);
+            range.Style.Font.Bold = true;
+            range.Style.Font.Color.SetColor(ExcelThemeConstants.FinalSummaryText);
+            range.Style.VerticalAlignment = ExcelVerticalAlignment.Center;
+            range.Style.Border.Top.Style = ExcelBorderStyle.Thin;
+            range.Style.Border.Top.Color.SetColor(ExcelThemeConstants.BorderHeader);
+            range.Style.Border.Bottom.Style = ExcelBorderStyle.Medium;
+            range.Style.Border.Bottom.Color.SetColor(ExcelThemeConstants.BorderHeader);
+
+            outSheet.Cells[row, ExcelLayoutConstants.FinalColumns.Subject].Value = label;
+
+            var countRange = outSheet.Cells[startRow, ExcelLayoutConstants.FinalColumns.CategoryOwner, endRow, ExcelLayoutConstants.FinalColumns.CategoryOwner].Address;
+            var totalCountCell = outSheet.Cells[row, ExcelLayoutConstants.FinalColumns.CategoryOwner];
+            totalCountCell.Formula = $"SUM({countRange})";
+            totalCountCell.Style.HorizontalAlignment = ExcelHorizontalAlignment.Center;
+
+            var sumRange = outSheet.Cells[startRow, ExcelLayoutConstants.FinalColumns.Value, endRow, ExcelLayoutConstants.FinalColumns.Value].Address;
+            var totalValueCell = outSheet.Cells[row, ExcelLayoutConstants.FinalColumns.Value];
+            totalValueCell.Formula = $"SUM({sumRange})";
+            totalValueCell.Style.Numberformat.Format = ExcelThemeConstants.CurrencyFormat;
+            totalValueCell.Style.HorizontalAlignment = ExcelHorizontalAlignment.Right;
+            totalValueCell.Style.Font.Color.SetColor(ExcelThemeConstants.HeaderFinanceText);
+        }
+
         private static (Color Bg, Color Text) ResolvePreFormHeaderPalette(int col)
         {
-            // Colunas 1–7: Dados financeiros principais (Azul pastel)
             if (col <= ExcelLayoutConstants.PreFormColumns.Score)
                 return (ExcelThemeConstants.HeaderFinanceBg, ExcelThemeConstants.HeaderFinanceText);
 
-            // Colunas 8–10: Metadados de Inteligência Artificial (Lavanda pastel)
             if (col <= ExcelLayoutConstants.PreFormColumns.IaExplanation)
                 return (ExcelThemeConstants.HeaderAiBg, ExcelThemeConstants.HeaderAiText);
 
-            // Colunas 11–13: Controle / Rastreabilidade (Slate pastel neutro)
             return (ExcelThemeConstants.HeaderMetaBg, ExcelThemeConstants.HeaderMetaText);
         }
 
@@ -304,7 +502,6 @@ namespace Server.Api.Orchestration.Contracts
             rowRange.Style.Border.Bottom.Style = ExcelBorderStyle.Thin;
             rowRange.Style.Border.Bottom.Color.SetColor(ExcelThemeConstants.BorderSoft);
 
-            // 1. Fundo base da linha: destaque amarelo manteiga se possível duplicata, senão zebra suave
             if (item.IsPossibleDuplicate)
             {
                 ApplySolidFill(rowRange, ExcelThemeConstants.DuplicateRowBg);
@@ -314,7 +511,6 @@ namespace Server.Api.Orchestration.Contracts
                 ApplySolidFill(rowRange, ExcelThemeConstants.ZebraRowBg);
             }
 
-            // 2. Alinhamentos consistentes
             worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.Date].Style.HorizontalAlignment = ExcelHorizontalAlignment.Center;
             worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.Bank].Style.HorizontalAlignment = ExcelHorizontalAlignment.Center;
             worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.Value].Style.HorizontalAlignment = ExcelHorizontalAlignment.Right;
@@ -324,7 +520,6 @@ namespace Server.Api.Orchestration.Contracts
             worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.FinancialType].Style.HorizontalAlignment = ExcelHorizontalAlignment.Center;
             worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.IsPossibleDuplicate].Style.HorizontalAlignment = ExcelHorizontalAlignment.Center;
 
-            // 3. Coluna Categoria: destaca "???" em âmbar suave para atenção imediata na revisão humana
             var categoryCell = worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.Category];
             if (string.IsNullOrWhiteSpace(item.Category) || item.Category == FinancialDomainConstants.PendingCategory)
             {
@@ -333,7 +528,6 @@ namespace Server.Api.Orchestration.Contracts
                 categoryCell.Style.Font.Bold = true;
             }
 
-            // 4. Coluna Valor: créditos em verde-menta pastel; débitos em carmim suave
             var valueCell = worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.Value];
             valueCell.Style.Font.Bold = true;
             if (item.IsCredit)
@@ -347,10 +541,8 @@ namespace Server.Api.Orchestration.Contracts
                 valueCell.Style.Font.Color.SetColor(ExcelThemeConstants.DebitText);
             }
 
-            // 5. Coluna Score em pílula pastel
             ApplyScorePillStyle(worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.Score], item.Score);
 
-            // 6. Bloco de IA (colunas 8–10): lavanda ultra-suave quando classificado pela IA
             var aiBlock = worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.SourceRule, row, ExcelLayoutConstants.PreFormColumns.IaExplanation];
             if (item.ProcessedByIA)
             {
@@ -373,7 +565,6 @@ namespace Server.Api.Orchestration.Contracts
                 aiBlock.Style.Font.Color.SetColor(ExcelThemeConstants.TextSecondary);
             }
 
-            // 7. Bloco de Controle (Crédito?, Tipo, Duplicata?)
             var creditCell = worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.IsCredit];
             if (item.IsCredit)
             {
@@ -489,11 +680,11 @@ namespace Server.Api.Orchestration.Contracts
             sheet.View.FreezePanes(2, 1);
         }
 
-        private static void CreateFinalGroupHeader(ExcelWorksheet outSheet, int actualRow, string title)
+        private static void CreateFinalGroupHeader(ExcelWorksheet outSheet, int actualRow, string title, bool includeColumnTitles)
         {
             outSheet.Row(actualRow).Height = ExcelThemeConstants.GroupHeaderRowHeight;
 
-            string[] headers = actualRow == 1
+            string[] headers = includeColumnTitles
                 ? new[] { "DATA", "BANCO", title, "CATEGORIA", "DONO", "VALOR", "SCORE" }
                 : new[] { "", "", title, "", "", "", "" };
 
@@ -562,7 +753,44 @@ namespace Server.Api.Orchestration.Contracts
 
         #endregion Helpers Visuais (Paleta Pastel)
 
-        #region Helpers de Data e Conversão
+        #region Helpers de Normalização, Data e Conversão
+
+        /// <summary>
+        /// Normaliza o nome da categoria (sem acentos, maiúsculas e singular canônico para CREDITO/SAQUE/RESGATE)
+        /// garantindo agrupamento e ordenação exata mesmo com pequenas variações na revisão manual.
+        /// </summary>
+        private static string NormalizeCategoryCanonicalKey(string? category)
+        {
+            if (string.IsNullOrWhiteSpace(category))
+                return FinancialDomainConstants.UncategorizedLabel.ToUpperInvariant();
+
+            string decomposed = category.Trim().Normalize(NormalizationForm.FormD);
+            var sb = new StringBuilder(decomposed.Length);
+            foreach (char c in decomposed)
+            {
+                if (CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.NonSpacingMark)
+                    sb.Append(c);
+            }
+
+            string normalized = string.Join(' ', sb.ToString().Normalize(NormalizationForm.FormC).ToUpperInvariant()
+                .Split(' ', StringSplitOptions.RemoveEmptyEntries));
+
+            return normalized switch
+            {
+                "CREDITOS" => "CREDITO",
+                "SAQUES" => "SAQUE",
+                "RESGATES" => "RESGATE",
+                _ => normalized
+            };
+        }
+
+        private static string FormatMovementDisplayLabel(string canonicalKey) => canonicalKey switch
+        {
+            "CREDITO" => "CRÉDITOS",
+            "SAQUE" => "SAQUES",
+            "RESGATE" => "RESGATES",
+            _ => canonicalKey
+        };
 
         private string CreateXlsArchiveName(string prefix, List<SpendingData> spendingDataList)
         {
@@ -643,6 +871,6 @@ namespace Server.Api.Orchestration.Contracts
             return defaultValue;
         }
 
-        #endregion Helpers de Data e Conversão
+        #endregion Helpers de Normalização, Data e Conversão
     }
 }

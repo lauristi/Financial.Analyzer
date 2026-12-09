@@ -66,6 +66,31 @@ namespace Server.Api.Constants
         }
 
         /// <summary>
+        /// Ordem fixa obrigatória dos grupos principais de despesas na Planilha Final
+        /// (tanto no bloco de Resumo Totalizado quanto nos Grupos Abertos).
+        /// </summary>
+        public static readonly string[] PrimaryExpenseGroupOrder =
+        {
+            "CASA",
+            "FARMACIA",
+            "MERCADO",
+            "PADARIA",
+            "QUITANDA",
+            "DIVA",
+            "RICARDO"
+        };
+
+        /// <summary>
+        /// Ordem fixa do segundo bloco de resumo (movimentações financeiras separadas das despesas).
+        /// </summary>
+        public static readonly string[] FinancialMovementGroupOrder =
+        {
+            "CREDITO",
+            "SAQUE",
+            "RESGATE"
+        };
+
+        /// <summary>
         /// Índices base-1 das colunas da Planilha Final agrupada por categoria.
         /// </summary>
         public static class FinalColumns

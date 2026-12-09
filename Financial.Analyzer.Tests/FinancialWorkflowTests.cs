@@ -137,6 +137,60 @@ public class FinancialWorkflowTests
     }
 
     [Fact]
+    public async Task CreateFinalExcelAsync_ShouldOrderSummaryBlocksAndOpenGroupsExactlyAsSpecified()
+    {
+        var sanitizer = new DataSanitizerService();
+        var parserFactory = new BankParserFactory(new IBankParser[] { new BbBankParser(sanitizer), new NubankParser(sanitizer) });
+        var xlsService = new StatementXlsService(parserFactory);
+
+        var response = new StatementResponse
+        {
+            SpendingDataList = new List<SpendingData>
+            {
+                new() { Date = "10/11/2026", Bank = "BB", Subject = "Compra Ricardo", Category = "RICARDO", Value = -100m, IsCredit = false },
+                new() { Date = "05/11/2026", Bank = "BB", Subject = "Conta Luz", Category = "CASA", Value = -250m, IsCredit = false },
+                new() { Date = "08/11/2026", Bank = "Nubank", Subject = "Drogaria", Category = "FARMÁCIA", Value = -120m, IsCredit = false },
+                new() { Date = "09/11/2026", Bank = "Nubank", Subject = "Tauste", Category = "MERCADO", Value = -300m, IsCredit = false },
+                new() { Date = "02/11/2026", Bank = "Nubank", Subject = "Pão", Category = "PADARIA", Value = -40m, IsCredit = false },
+                new() { Date = "04/11/2026", Bank = "Nubank", Subject = "Frutas", Category = "QUITANDA", Value = -35m, IsCredit = false },
+                new() { Date = "07/11/2026", Bank = "Nubank", Subject = "Compra Diva", Category = "DIVA", Value = -80m, IsCredit = false },
+                new() { Date = "03/11/2026", Bank = "BB", Subject = "Salário", Category = "CRÉDITO", Value = 5000m, IsCredit = true },
+                new() { Date = "06/11/2026", Bank = "BB", Subject = "ATM", Category = "SAQUE", Value = -200m, IsCredit = false },
+                new() { Date = "09/11/2026", Bank = "BB", Subject = "Fundo DI", Category = "RESGATE", Value = 400m, IsCredit = true }
+            }
+        };
+
+        await xlsService.CreateFinalExcelAsync(response);
+
+        using var ms = new MemoryStream(Convert.FromBase64String(response.FileBase64));
+        using var pkg = new ExcelPackage(ms);
+        var sheet = pkg.Workbook.Worksheets[ExcelLayoutConstants.FinalSheetName];
+
+        // Bloco 1: Ordem fixa das 7 despesas + TOTAL GERAL (linhas 2..9)
+        string[] expectedSummary = { "CASA", "FARMACIA", "MERCADO", "PADARIA", "QUITANDA", "DIVA", "RICARDO", "TOTAL GERAL" };
+        for (int i = 0; i < expectedSummary.Length; i++)
+        {
+            Assert.Equal(expectedSummary[i], sheet.Cells[2 + i, ExcelLayoutConstants.FinalColumns.Subject].Text);
+        }
+
+        // TOTAL GERAL calculado dinamicamente pela fórmula SUM = 250+120+300+40+35+80+100 = 925
+        Assert.Equal(925.0, Convert.ToDouble(sheet.Cells[9, ExcelLayoutConstants.FinalColumns.Value].Value));
+
+        // Bloco 2: CRÉDITOS, SAQUES, RESGATES (linhas 12..14)
+        Assert.Equal("CRÉDITOS", sheet.Cells[12, ExcelLayoutConstants.FinalColumns.Subject].Text);
+        Assert.Equal(5000.0, Convert.ToDouble(sheet.Cells[12, ExcelLayoutConstants.FinalColumns.Value].Value));
+        Assert.Equal("SAQUES", sheet.Cells[13, ExcelLayoutConstants.FinalColumns.Subject].Text);
+        Assert.Equal(200.0, Convert.ToDouble(sheet.Cells[13, ExcelLayoutConstants.FinalColumns.Value].Value));
+        Assert.Equal("RESGATES", sheet.Cells[14, ExcelLayoutConstants.FinalColumns.Subject].Text);
+        Assert.Equal(400.0, Convert.ToDouble(sheet.Cells[14, ExcelLayoutConstants.FinalColumns.Value].Value));
+
+        // Bloco 3: Primeiro grupo aberto deve começar em CASA e seguir exatamente a ordem prioritária
+        Assert.Equal("CASA", sheet.Cells[17, ExcelLayoutConstants.FinalColumns.Subject].Text);
+        Assert.Equal("FARMACIA", sheet.Cells[21, ExcelLayoutConstants.FinalColumns.Subject].Text);
+        Assert.Equal("MERCADO", sheet.Cells[25, ExcelLayoutConstants.FinalColumns.Subject].Text);
+    }
+
+    [Fact]
     public async Task ExecuteOrchestrationAsync_ShouldSkipAiCompletely_WhenUseAiIsFalse()
     {
         var sanitizer = new DataSanitizerService();
