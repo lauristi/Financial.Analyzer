@@ -4,6 +4,7 @@ using Financial.Analyzer.Contracts.Constants;
 using Financial.Analyzer.Contracts.Models;
 using Microsoft.Extensions.Logging.Abstractions;
 using OfficeOpenXml;
+using OfficeOpenXml.Style;
 using OfficeOpenXml.Table;
 using Server.Api.Constants;
 using Server.Api.Infrastructure;
@@ -225,6 +226,36 @@ public class FinancialWorkflowTests
         Assert.Equal(TableStyles.None, allTable.TableStyle);
         Assert.IsType<double>(allSheet.Cells[2, ExcelLayoutConstants.FinalColumns.Date].Value);
         Assert.Equal(ExcelLayoutConstants.DateDisplayFormat, allSheet.Cells[2, ExcelLayoutConstants.FinalColumns.Date].Style.Numberformat.Format);
+
+        // Valida formato sem "R$" na coluna de valor e regra de alinhamento (Valor à direita; demais colunas à esquerda)
+        Assert.Equal(ExcelLayoutConstants.CurrencyNumberFormat, sheet.Cells[2, ExcelLayoutConstants.FinalColumns.Value].Style.Numberformat.Format);
+        Assert.Equal(ExcelLayoutConstants.CurrencyNumberFormat, sheet.Cells[18, ExcelLayoutConstants.FinalColumns.Value].Style.Numberformat.Format);
+        Assert.DoesNotContain("R$", sheet.Cells[18, ExcelLayoutConstants.FinalColumns.Value].Style.Numberformat.Format);
+
+        Assert.Equal(ExcelHorizontalAlignment.Right, sheet.Cells[2, ExcelLayoutConstants.FinalColumns.Value].Style.HorizontalAlignment);
+        Assert.Equal(ExcelHorizontalAlignment.Right, sheet.Cells[17, ExcelLayoutConstants.FinalColumns.Value].Style.HorizontalAlignment);
+        Assert.Equal(ExcelHorizontalAlignment.Right, sheet.Cells[18, ExcelLayoutConstants.FinalColumns.Value].Style.HorizontalAlignment);
+        Assert.Equal(ExcelHorizontalAlignment.Right, allSheet.Cells[2, ExcelLayoutConstants.FinalColumns.Value].Style.HorizontalAlignment);
+
+        int[] leftAlignedColumns =
+        {
+            ExcelLayoutConstants.FinalColumns.Date,
+            ExcelLayoutConstants.FinalColumns.Bank,
+            ExcelLayoutConstants.FinalColumns.Subject,
+            ExcelLayoutConstants.FinalColumns.Category,
+            ExcelLayoutConstants.FinalColumns.CategoryOwner,
+            ExcelLayoutConstants.FinalColumns.Score
+        };
+
+        foreach (int col in leftAlignedColumns)
+        {
+            Assert.Equal(ExcelHorizontalAlignment.Left, sheet.Cells[17, col].Style.HorizontalAlignment);
+            Assert.Equal(ExcelHorizontalAlignment.Left, sheet.Cells[18, col].Style.HorizontalAlignment);
+            Assert.Equal(ExcelHorizontalAlignment.Left, allSheet.Cells[2, col].Style.HorizontalAlignment);
+        }
+
+        Assert.Equal(ExcelHorizontalAlignment.Left, sheet.Cells[1, ExcelLayoutConstants.FinalColumns.CategoryOwner].Style.HorizontalAlignment);
+        Assert.Equal(ExcelHorizontalAlignment.Left, sheet.Cells[2, ExcelLayoutConstants.FinalColumns.CategoryOwner].Style.HorizontalAlignment);
     }
 
     [Fact]

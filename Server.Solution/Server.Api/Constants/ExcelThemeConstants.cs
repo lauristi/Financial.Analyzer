@@ -14,7 +14,8 @@ namespace Server.Api.Constants
         public const double HeaderRowHeight = 26;
         public const double DataRowHeight = 21;
         public const double GroupHeaderRowHeight = 24;
-        public const string CurrencyFormat = "R$ #,##0.00";
+        // Formato numérico sem símbolo "R$" para manter colunas de valor compactas e limpas
+        public const string CurrencyFormat = ExcelLayoutConstants.CurrencyNumberFormat;
 
         // --- Neutros / Base ---
         public static readonly Color TextPrimary = Color.FromArgb(15, 23, 42);      // Slate 900

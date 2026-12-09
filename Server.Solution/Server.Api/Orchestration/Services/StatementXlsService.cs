@@ -58,7 +58,9 @@ namespace Server.Api.Orchestration.Contracts
                 cell.Style.Font.Name = ExcelThemeConstants.FontFamily;
                 cell.Style.Font.Size = ExcelThemeConstants.HeaderFontSize;
                 cell.Style.Font.Bold = true;
-                cell.Style.HorizontalAlignment = ExcelHorizontalAlignment.Center;
+                cell.Style.HorizontalAlignment = col == ExcelLayoutConstants.PreFormColumns.Value
+                    ? ExcelHorizontalAlignment.Right
+                    : ExcelHorizontalAlignment.Left;
                 cell.Style.VerticalAlignment = ExcelVerticalAlignment.Center;
 
                 var (bgColor, textColor) = ResolvePreFormHeaderPalette(col);
@@ -107,7 +109,7 @@ namespace Server.Api.Orchestration.Contracts
                 currentRow++;
             }
 
-            // 3. Formatação global, AutoFilter e ajuste de larguras com margem de respiro
+            // 3. Formatação global, AutoFilter e ajuste das colunas ao tamanho mínimo do conteúdo
             int lastRow = currentRow - 1;
             if (lastRow >= 2)
             {
@@ -115,12 +117,9 @@ namespace Server.Api.Orchestration.Contracts
                 valueRange.Style.Numberformat.Format = ExcelThemeConstants.CurrencyFormat;
 
                 worksheet.Cells[1, 1, lastRow, headers.Length].AutoFilter = true;
-                AutoFitWithPadding(worksheet, headers.Length, extraPadding: 3.5);
+                AutoFitMinimumWidth(worksheet);
             }
 
-            worksheet.Column(ExcelLayoutConstants.PreFormColumns.IaExplanation).Width = 48;
-            worksheet.Column(ExcelLayoutConstants.PreFormColumns.IaExplanation).Style.WrapText = true;
-            worksheet.Column(ExcelLayoutConstants.PreFormColumns.FinancialType).Width = 8;
             worksheet.View.FreezePanes(2, 1);
 
             byte[] excelBytes = await package.GetAsByteArrayAsync(cancellationToken);
@@ -446,12 +445,6 @@ namespace Server.Api.Orchestration.Contracts
                 }
             }
 
-            if (outSheet.Dimension != null)
-            {
-                AutoFitWithPadding(outSheet, ExcelLayoutConstants.FinalColumns.Score, extraPadding: 4.5);
-                outSheet.Column(ExcelLayoutConstants.FinalColumns.Value).Width = Math.Max(outSheet.Column(ExcelLayoutConstants.FinalColumns.Value).Width, 18);
-            }
-
             // Aba adicional 1: Todos os Lançamentos (tabela única global para pesquisa, filtro e ordenação do mês inteiro)
             if (statementResponse.SpendingDataList.Count > 0)
             {
@@ -464,7 +457,9 @@ namespace Server.Api.Orchestration.Contracts
                 AppendSuggestedRulesSheet(outputPackage, statementResponse.SuggestedRules);
             }
 
+            // Calcula todas as fórmulas ANTES do AutoFit para que o EPPlus meça a largura real dos valores calculados
             outputPackage.Workbook.Calculate();
+            AutoFitMinimumWidth(outSheet);
 
             byte[] bin = await outputPackage.GetAsByteArrayAsync(cancellationToken);
             statementResponse.FileBase64 = Convert.ToBase64String(bin);
@@ -481,6 +476,7 @@ namespace Server.Api.Orchestration.Contracts
             worksheet.Cells.Style.Font.Name = ExcelThemeConstants.FontFamily;
             worksheet.Cells.Style.Font.Size = ExcelThemeConstants.BaseFontSize;
             worksheet.Cells.Style.Font.Color.SetColor(ExcelThemeConstants.TextPrimary);
+            worksheet.Cells.Style.HorizontalAlignment = ExcelHorizontalAlignment.Left;
             worksheet.View.ShowGridLines = true;
         }
 
@@ -498,14 +494,12 @@ namespace Server.Api.Orchestration.Contracts
             fullRow.Style.Font.Bold = true;
             fullRow.Style.Font.Color.SetColor(textColor);
             fullRow.Style.VerticalAlignment = ExcelVerticalAlignment.Center;
+            fullRow.Style.HorizontalAlignment = ExcelHorizontalAlignment.Left;
             fullRow.Style.Border.Bottom.Style = ExcelBorderStyle.Thin;
             fullRow.Style.Border.Bottom.Color.SetColor(ExcelThemeConstants.BorderHeader);
 
             outSheet.Cells[row, ExcelLayoutConstants.FinalColumns.Subject].Value = sectionTitle;
-            outSheet.Cells[row, ExcelLayoutConstants.FinalColumns.Subject].Style.HorizontalAlignment = ExcelHorizontalAlignment.Left;
-
             outSheet.Cells[row, ExcelLayoutConstants.FinalColumns.CategoryOwner].Value = "LANÇAMENTOS";
-            outSheet.Cells[row, ExcelLayoutConstants.FinalColumns.CategoryOwner].Style.HorizontalAlignment = ExcelHorizontalAlignment.Center;
 
             outSheet.Cells[row, ExcelLayoutConstants.FinalColumns.Value].Value = "TOTAL";
             outSheet.Cells[row, ExcelLayoutConstants.FinalColumns.Value].Style.HorizontalAlignment = ExcelHorizontalAlignment.Right;
@@ -523,6 +517,7 @@ namespace Server.Api.Orchestration.Contracts
 
             var range = outSheet.Cells[row, 1, row, ExcelLayoutConstants.FinalColumns.Score];
             range.Style.VerticalAlignment = ExcelVerticalAlignment.Center;
+            range.Style.HorizontalAlignment = ExcelHorizontalAlignment.Left;
             range.Style.Border.Bottom.Style = ExcelBorderStyle.Thin;
             range.Style.Border.Bottom.Color.SetColor(ExcelThemeConstants.BorderSoft);
 
@@ -538,7 +533,6 @@ namespace Server.Api.Orchestration.Contracts
 
             var countCell = outSheet.Cells[row, ExcelLayoutConstants.FinalColumns.CategoryOwner];
             countCell.Value = itemCount;
-            countCell.Style.HorizontalAlignment = ExcelHorizontalAlignment.Center;
             countCell.Style.Font.Color.SetColor(ExcelThemeConstants.TextSecondary);
 
             var valueCell = outSheet.Cells[row, ExcelLayoutConstants.FinalColumns.Value];
@@ -560,6 +554,7 @@ namespace Server.Api.Orchestration.Contracts
             range.Style.Font.Bold = true;
             range.Style.Font.Color.SetColor(ExcelThemeConstants.FinalSummaryText);
             range.Style.VerticalAlignment = ExcelVerticalAlignment.Center;
+            range.Style.HorizontalAlignment = ExcelHorizontalAlignment.Left;
             range.Style.Border.Top.Style = ExcelBorderStyle.Thin;
             range.Style.Border.Top.Color.SetColor(ExcelThemeConstants.BorderHeader);
             range.Style.Border.Bottom.Style = ExcelBorderStyle.Medium;
@@ -570,7 +565,6 @@ namespace Server.Api.Orchestration.Contracts
             var countRange = outSheet.Cells[startRow, ExcelLayoutConstants.FinalColumns.CategoryOwner, endRow, ExcelLayoutConstants.FinalColumns.CategoryOwner].Address;
             var totalCountCell = outSheet.Cells[row, ExcelLayoutConstants.FinalColumns.CategoryOwner];
             totalCountCell.Formula = $"SUM({countRange})";
-            totalCountCell.Style.HorizontalAlignment = ExcelHorizontalAlignment.Center;
 
             var sumRange = outSheet.Cells[startRow, ExcelLayoutConstants.FinalColumns.Value, endRow, ExcelLayoutConstants.FinalColumns.Value].Address;
             var totalValueCell = outSheet.Cells[row, ExcelLayoutConstants.FinalColumns.Value];
@@ -607,14 +601,8 @@ namespace Server.Api.Orchestration.Contracts
                 ApplySolidFill(rowRange, ExcelThemeConstants.ZebraRowBg);
             }
 
-            worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.Date].Style.HorizontalAlignment = ExcelHorizontalAlignment.Center;
-            worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.Bank].Style.HorizontalAlignment = ExcelHorizontalAlignment.Center;
+            rowRange.Style.HorizontalAlignment = ExcelHorizontalAlignment.Left;
             worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.Value].Style.HorizontalAlignment = ExcelHorizontalAlignment.Right;
-            worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.Score].Style.HorizontalAlignment = ExcelHorizontalAlignment.Center;
-            worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.ConfidenceLevel].Style.HorizontalAlignment = ExcelHorizontalAlignment.Center;
-            worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.IsCredit].Style.HorizontalAlignment = ExcelHorizontalAlignment.Center;
-            worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.FinancialType].Style.HorizontalAlignment = ExcelHorizontalAlignment.Center;
-            worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.IsPossibleDuplicate].Style.HorizontalAlignment = ExcelHorizontalAlignment.Center;
 
             var categoryCell = worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.Category];
             if (string.IsNullOrWhiteSpace(item.Category) || item.Category == FinancialDomainConstants.PendingCategory)
@@ -697,10 +685,8 @@ namespace Server.Api.Orchestration.Contracts
                 ApplySolidFill(rowRange, ExcelThemeConstants.ZebraRowBg);
             }
 
-            outSheet.Cells[row, ExcelLayoutConstants.FinalColumns.Date].Style.HorizontalAlignment = ExcelHorizontalAlignment.Center;
-            outSheet.Cells[row, ExcelLayoutConstants.FinalColumns.Bank].Style.HorizontalAlignment = ExcelHorizontalAlignment.Center;
+            rowRange.Style.HorizontalAlignment = ExcelHorizontalAlignment.Left;
             outSheet.Cells[row, ExcelLayoutConstants.FinalColumns.Value].Style.HorizontalAlignment = ExcelHorizontalAlignment.Right;
-            outSheet.Cells[row, ExcelLayoutConstants.FinalColumns.Score].Style.HorizontalAlignment = ExcelHorizontalAlignment.Center;
 
             var valueCell = outSheet.Cells[row, ExcelLayoutConstants.FinalColumns.Value];
             valueCell.Style.Font.Color.SetColor(item.IsCredit ? ExcelThemeConstants.CreditText : ExcelThemeConstants.TextPrimary);
@@ -742,7 +728,7 @@ namespace Server.Api.Orchestration.Contracts
                 var cell = sheet.Cells[1, col];
                 cell.Value = headers[col - 1];
                 cell.Style.Font.Bold = true;
-                cell.Style.HorizontalAlignment = col == 4 ? ExcelHorizontalAlignment.Center : ExcelHorizontalAlignment.Left;
+                cell.Style.HorizontalAlignment = ExcelHorizontalAlignment.Left;
                 cell.Style.VerticalAlignment = ExcelVerticalAlignment.Center;
                 ApplySolidFill(cell, ExcelThemeConstants.HeaderRulesBg);
                 cell.Style.Font.Color.SetColor(ExcelThemeConstants.HeaderRulesText);
@@ -758,10 +744,10 @@ namespace Server.Api.Orchestration.Contracts
                 sheet.Cells[row, 2].Value = rule.Group;
                 sheet.Cells[row, 3].Value = rule.SubGroup;
                 sheet.Cells[row, 4].Value = rule.Occurrences;
-                sheet.Cells[row, 4].Style.HorizontalAlignment = ExcelHorizontalAlignment.Center;
 
                 var range = sheet.Cells[row, 1, row, 4];
                 range.Style.VerticalAlignment = ExcelVerticalAlignment.Center;
+                range.Style.HorizontalAlignment = ExcelHorizontalAlignment.Left;
                 range.Style.Border.Bottom.Style = ExcelBorderStyle.Thin;
                 range.Style.Border.Bottom.Color.SetColor(ExcelThemeConstants.BorderSoft);
 
@@ -772,7 +758,7 @@ namespace Server.Api.Orchestration.Contracts
             }
 
             sheet.Cells[1, 1, row - 1, 4].AutoFilter = true;
-            AutoFitWithPadding(sheet, 4, extraPadding: 4);
+            AutoFitMinimumWidth(sheet);
             sheet.View.FreezePanes(2, 1);
         }
 
@@ -858,8 +844,7 @@ namespace Server.Api.Orchestration.Contracts
                 rawName: ExcelLayoutConstants.AllTransactionsTableName,
                 usedTableNames);
 
-            AutoFitWithPadding(sheet, ExcelLayoutConstants.FinalColumns.Score, extraPadding: 4.5);
-            sheet.Column(ExcelLayoutConstants.FinalColumns.Value).Width = Math.Max(sheet.Column(ExcelLayoutConstants.FinalColumns.Value).Width, 18);
+            AutoFitMinimumWidth(sheet);
             sheet.View.FreezePanes(2, 1);
         }
 
@@ -981,12 +966,9 @@ namespace Server.Api.Orchestration.Contracts
                 cell.Style.Border.Bottom.Style = ExcelBorderStyle.Thin;
                 cell.Style.Border.Bottom.Color.SetColor(ExcelThemeConstants.BorderHeader);
 
-                cell.Style.HorizontalAlignment = col switch
-                {
-                    0 or 1 or 6 => ExcelHorizontalAlignment.Center,
-                    5 => ExcelHorizontalAlignment.Right,
-                    _ => ExcelHorizontalAlignment.Left
-                };
+                cell.Style.HorizontalAlignment = (col + 1) == ExcelLayoutConstants.FinalColumns.Value
+                    ? ExcelHorizontalAlignment.Right
+                    : ExcelHorizontalAlignment.Left;
             }
         }
 
@@ -1025,14 +1007,16 @@ namespace Server.Api.Orchestration.Contracts
             range.Style.Fill.BackgroundColor.SetColor(color);
         }
 
-        private static void AutoFitWithPadding(ExcelWorksheet worksheet, int columnCount, double extraPadding)
+        /// <summary>
+        /// Ajusta todas as colunas ao tamanho mínimo necessário para exibir o conteúdo sem folgas artificiais.
+        /// Em abas com fórmulas, deve ser chamado após Workbook.Calculate() para medir os valores calculados.
+        /// </summary>
+        private static void AutoFitMinimumWidth(ExcelWorksheet worksheet)
         {
-            worksheet.Cells[worksheet.Dimension.Address].AutoFitColumns();
+            if (worksheet.Dimension == null)
+                return;
 
-            for (int col = 1; col <= columnCount; col++)
-            {
-                worksheet.Column(col).Width = Math.Min(65, worksheet.Column(col).Width + extraPadding);
-            }
+            worksheet.Cells[worksheet.Dimension.Address].AutoFitColumns();
         }
 
         #endregion Helpers Visuais (Paleta Pastel)
