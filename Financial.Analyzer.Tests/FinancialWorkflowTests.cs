@@ -150,7 +150,8 @@ public class FinancialWorkflowTests
                 new() { Date = "10/11/2026", Bank = "BB", Subject = "Compra Ricardo", Category = "RICARDO", Value = -100m, IsCredit = false },
                 new() { Date = "05/11/2026", Bank = "BB", Subject = "Conta Luz", Category = "CASA", Value = -250m, IsCredit = false },
                 new() { Date = "08/11/2026", Bank = "Nubank", Subject = "Drogaria", Category = "FARMÁCIA", Value = -120m, IsCredit = false },
-                new() { Date = "09/11/2026", Bank = "Nubank", Subject = "Tauste", Category = "MERCADO", Value = -300m, IsCredit = false },
+                // Mesmo com IsCredit=true residual (ex.: pré-planilha antiga do Nubank), MERCADO não deve entrar em CRÉDITOS
+                new() { Date = "09/11/2026", Bank = "Nubank", Subject = "Tauste", Category = "MERCADO", Value = -300m, IsCredit = true },
                 new() { Date = "02/11/2026", Bank = "Nubank", Subject = "Pão", Category = "PADARIA", Value = -40m, IsCredit = false },
                 new() { Date = "04/11/2026", Bank = "Nubank", Subject = "Frutas", Category = "QUITANDA", Value = -35m, IsCredit = false },
                 new() { Date = "07/11/2026", Bank = "Nubank", Subject = "Compra Diva", Category = "DIVA", Value = -80m, IsCredit = false },

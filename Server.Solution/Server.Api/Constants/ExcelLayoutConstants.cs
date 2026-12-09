@@ -91,6 +91,16 @@ namespace Server.Api.Constants
         };
 
         /// <summary>
+        /// Categorias consideradas receitas reais no totalizador "CRÉDITOS" do Bloco 1.
+        /// Evita que compras ou pré-planilhas legadas com flag IsCredit incorreta inflem os créditos.
+        /// </summary>
+        public static readonly string[] CreditSummaryGroupKeys =
+        {
+            "CREDITO",
+            "ALUGUEL"
+        };
+
+        /// <summary>
         /// Índices base-1 das colunas da Planilha Final agrupada por categoria.
         /// </summary>
         public static class FinalColumns

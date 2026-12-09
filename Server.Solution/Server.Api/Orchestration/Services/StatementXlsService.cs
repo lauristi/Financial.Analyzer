@@ -175,7 +175,7 @@ namespace Server.Api.Orchestration.Contracts
                     continue;
 
                 object? isCreditCell = worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.IsCredit].Value;
-                bool isCredit = ParseExcelBoolCell(isCreditCell, defaultValue: parsedAmount > 0);
+                bool isCredit = ParseExcelBoolCell(isCreditCell, defaultValue: false);
 
                 decimal signedValue = isCredit ? Math.Abs(parsedAmount) : -Math.Abs(parsedAmount);
 
@@ -255,9 +255,11 @@ namespace Server.Api.Orchestration.Contracts
 
             // =========================================================================
             // BLOCO 1: CRÉDITOS, SAQUES E RESGATES (no topo da planilha)
-            // CRÉDITOS agrega todos os lançamentos com IsCredit=true fora de RESGATE/MOVIMENTACAO INTERNA
-            // (ex.: INSS em CREDITO + recebimentos em ALUGUEL).
+            // CRÉDITOS agrega exclusivamente as categorias de receita definidas em
+            // ExcelLayoutConstants.CreditSummaryGroupKeys (CREDITO + ALUGUEL).
             // =========================================================================
+            var creditGroupKeys = ExcelLayoutConstants.CreditSummaryGroupKeys.ToHashSet(StringComparer.Ordinal);
+
             CreateSummarySectionHeader(
                 outSheet,
                 currentRow,
@@ -266,11 +268,8 @@ namespace Server.Api.Orchestration.Contracts
                 textColor: ExcelThemeConstants.HeaderRulesText);
             currentRow++;
 
-            int totalCreditTransactions = statementResponse.SpendingDataList.Count(x =>
-            {
-                string key = NormalizeCategoryCanonicalKey(x.Category);
-                return x.IsCredit && key != "RESGATE" && key != internalTransferKey;
-            });
+            int totalCreditTransactions = creditGroupKeys.Sum(k =>
+                groupsByCanonicalKey.TryGetValue(k, out var list) ? list.Count : 0);
 
             for (int i = 0; i < movementSummaryOrder.Count; i++)
             {
@@ -322,8 +321,8 @@ namespace Server.Api.Orchestration.Contracts
                 var groupList = groupsByCanonicalKey.TryGetValue(key, out var list) ? list : null;
                 int itemCount = groupList?.Count ?? 0;
 
-                // Se todos os lançamentos do grupo forem de crédito (ex.: ALUGUEL), destaca o valor em verde
-                bool isPureCreditGroup = itemCount > 0 && groupList!.All(x => x.IsCredit);
+                // Destaca em verde grupos de receita (ex.: ALUGUEL)
+                bool isCreditCategory = itemCount > 0 && creditGroupKeys.Contains(key);
 
                 summaryRowByKey[key] = currentRow;
                 WriteSummaryRow(
@@ -332,7 +331,7 @@ namespace Server.Api.Orchestration.Contracts
                     key,
                     itemCount,
                     isAlternateRow: i % 2 == 1,
-                    valueColorOverride: isPureCreditGroup ? ExcelThemeConstants.CreditText : null);
+                    valueColorOverride: isCreditCategory ? ExcelThemeConstants.CreditText : null);
 
                 currentRow++;
             }
@@ -367,8 +366,6 @@ namespace Server.Api.Orchestration.Contracts
 
                 int startRow = currentRow;
                 int indexInGroup = 0;
-                bool eligibleForCreditsTotal = key != "RESGATE" && key != internalTransferKey;
-                var groupCreditRows = new List<int>();
 
                 foreach (var item in groupItems)
                 {
@@ -385,11 +382,6 @@ namespace Server.Api.Orchestration.Contracts
 
                     ApplyFinalDataRowStyle(outSheet, currentRow, item, isAlternateRow: indexInGroup % 2 == 1);
 
-                    if (eligibleForCreditsTotal && item.IsCredit)
-                    {
-                        groupCreditRows.Add(currentRow);
-                    }
-
                     currentRow++;
                     indexInGroup++;
                 }
@@ -397,18 +389,10 @@ namespace Server.Api.Orchestration.Contracts
                 CreateFinalGroupSummary(outSheet, startRow, currentRow);
                 subtotalRowByKey[key] = currentRow;
 
-                // Se todo o grupo é de crédito (ex.: ALUGUEL ou CREDITO), vincula o subtotal do grupo;
-                // se for misto, vincula apenas as linhas de crédito específicas do grupo.
-                if (eligibleForCreditsTotal && groupCreditRows.Count > 0)
+                // Soma no totalizador CRÉDITOS apenas os subtotais das categorias de receita (CREDITO + ALUGUEL)
+                if (creditGroupKeys.Contains(key))
                 {
-                    if (groupCreditRows.Count == groupItems.Count)
-                    {
-                        creditFormulaRefs.Add($"{valueColLetter}{currentRow}");
-                    }
-                    else
-                    {
-                        creditFormulaRefs.AddRange(groupCreditRows.Select(r => $"{valueColLetter}{r}"));
-                    }
+                    creditFormulaRefs.Add($"{valueColLetter}{currentRow}");
                 }
 
                 currentRow += 2;
