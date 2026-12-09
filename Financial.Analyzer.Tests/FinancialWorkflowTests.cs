@@ -154,7 +154,8 @@ public class FinancialWorkflowTests
                 new() { Date = "02/11/2026", Bank = "Nubank", Subject = "Pão", Category = "PADARIA", Value = -40m, IsCredit = false },
                 new() { Date = "04/11/2026", Bank = "Nubank", Subject = "Frutas", Category = "QUITANDA", Value = -35m, IsCredit = false },
                 new() { Date = "07/11/2026", Bank = "Nubank", Subject = "Compra Diva", Category = "DIVA", Value = -80m, IsCredit = false },
-                new() { Date = "03/11/2026", Bank = "BB", Subject = "Salário", Category = "CRÉDITO", Value = 5000m, IsCredit = true },
+                new() { Date = "16/11/2026", Bank = "BB", Subject = "Recebimento Aluguel", Category = "ALUGUEL", Value = 7373m, IsCredit = true },
+                new() { Date = "03/11/2026", Bank = "BB", Subject = "INSS", Category = "CRÉDITO", Value = 1621m, IsCredit = true },
                 new() { Date = "06/11/2026", Bank = "BB", Subject = "ATM", Category = "SAQUE", Value = -200m, IsCredit = false },
                 new() { Date = "09/11/2026", Bank = "BB", Subject = "Fundo DI", Category = "RESGATE", Value = 400m, IsCredit = true }
             }
@@ -166,25 +167,29 @@ public class FinancialWorkflowTests
         using var pkg = new ExcelPackage(ms);
         var sheet = pkg.Workbook.Worksheets[ExcelLayoutConstants.FinalSheetName];
 
-        // Bloco 1: Ordem fixa das 7 despesas + TOTAL GERAL (linhas 2..9)
-        string[] expectedSummary = { "CASA", "FARMACIA", "MERCADO", "PADARIA", "QUITANDA", "DIVA", "RICARDO", "TOTAL GERAL" };
+        // Bloco 1 (Topo): CRÉDITOS, SAQUES E RESGATES (linhas 1..4)
+        Assert.Equal("CRÉDITOS, SAQUES E RESGATES", sheet.Cells[1, ExcelLayoutConstants.FinalColumns.Subject].Text);
+        Assert.Equal("CRÉDITOS", sheet.Cells[2, ExcelLayoutConstants.FinalColumns.Subject].Text);
+        // CRÉDITOS soma INSS (1621) + ALUGUEL (7373) = 8994 (sem misturar RESGATE)
+        Assert.Equal(8994.0, Convert.ToDouble(sheet.Cells[2, ExcelLayoutConstants.FinalColumns.Value].Value));
+        Assert.Equal(2, Convert.ToInt32(sheet.Cells[2, ExcelLayoutConstants.FinalColumns.CategoryOwner].Value));
+        Assert.Equal("SAQUES", sheet.Cells[3, ExcelLayoutConstants.FinalColumns.Subject].Text);
+        Assert.Equal(200.0, Convert.ToDouble(sheet.Cells[3, ExcelLayoutConstants.FinalColumns.Value].Value));
+        Assert.Equal("RESGATES", sheet.Cells[4, ExcelLayoutConstants.FinalColumns.Subject].Text);
+        Assert.Equal(400.0, Convert.ToDouble(sheet.Cells[4, ExcelLayoutConstants.FinalColumns.Value].Value));
+
+        // Bloco 2: RESUMO POR GRUPOS (linha 6 cabeçalho, linhas 7..15 grupos + TOTAL GERAL)
+        Assert.Equal("RESUMO POR GRUPOS", sheet.Cells[6, ExcelLayoutConstants.FinalColumns.Subject].Text);
+        string[] expectedSummary = { "CASA", "FARMACIA", "MERCADO", "PADARIA", "QUITANDA", "DIVA", "RICARDO", "ALUGUEL", "TOTAL GERAL" };
         for (int i = 0; i < expectedSummary.Length; i++)
         {
-            Assert.Equal(expectedSummary[i], sheet.Cells[2 + i, ExcelLayoutConstants.FinalColumns.Subject].Text);
+            Assert.Equal(expectedSummary[i], sheet.Cells[7 + i, ExcelLayoutConstants.FinalColumns.Subject].Text);
         }
 
-        // TOTAL GERAL calculado dinamicamente pela fórmula SUM = 250+120+300+40+35+80+100 = 925
-        Assert.Equal(925.0, Convert.ToDouble(sheet.Cells[9, ExcelLayoutConstants.FinalColumns.Value].Value));
+        // TOTAL GERAL = 250+120+300+40+35+80+100+7373 = 8298
+        Assert.Equal(8298.0, Convert.ToDouble(sheet.Cells[15, ExcelLayoutConstants.FinalColumns.Value].Value));
 
-        // Bloco 2: CRÉDITOS, SAQUES, RESGATES (linhas 12..14)
-        Assert.Equal("CRÉDITOS", sheet.Cells[12, ExcelLayoutConstants.FinalColumns.Subject].Text);
-        Assert.Equal(5000.0, Convert.ToDouble(sheet.Cells[12, ExcelLayoutConstants.FinalColumns.Value].Value));
-        Assert.Equal("SAQUES", sheet.Cells[13, ExcelLayoutConstants.FinalColumns.Subject].Text);
-        Assert.Equal(200.0, Convert.ToDouble(sheet.Cells[13, ExcelLayoutConstants.FinalColumns.Value].Value));
-        Assert.Equal("RESGATES", sheet.Cells[14, ExcelLayoutConstants.FinalColumns.Subject].Text);
-        Assert.Equal(400.0, Convert.ToDouble(sheet.Cells[14, ExcelLayoutConstants.FinalColumns.Value].Value));
-
-        // Bloco 3: Primeiro grupo aberto deve começar em CASA e seguir exatamente a ordem prioritária
+        // Bloco 3: Grupos abertos começando em CASA na ordem prioritária exata (linha 17 após 1 linha em branco)
         Assert.Equal("CASA", sheet.Cells[17, ExcelLayoutConstants.FinalColumns.Subject].Text);
         Assert.Equal("FARMACIA", sheet.Cells[21, ExcelLayoutConstants.FinalColumns.Subject].Text);
         Assert.Equal("MERCADO", sheet.Cells[25, ExcelLayoutConstants.FinalColumns.Subject].Text);

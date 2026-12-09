@@ -159,8 +159,20 @@ namespace Server.Api.Orchestration.Contracts
                 if (dateVal == null || amountVal == null)
                     continue;
 
-                DateTime parsedDate = ParseExcelDateCell(dateVal, worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.Date].Text);
+                // Ignora linhas de cabeçalho duplicadas acidentalmente durante a revisão manual no Excel
+                string rawDateText = worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.Date].Text?.Trim() ?? string.Empty;
+                string rawCategoryText = worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.Category].Text?.Trim() ?? string.Empty;
+                if (rawDateText.Equals("Data", StringComparison.OrdinalIgnoreCase) ||
+                    rawCategoryText.Equals("Categoria", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                DateTime parsedDate = ParseExcelDateCell(dateVal, rawDateText);
                 decimal parsedAmount = ParseExcelDecimalCell(amountVal, worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.Value].Text);
+
+                if (parsedDate == DateTime.MinValue && parsedAmount == 0m)
+                    continue;
 
                 object? isCreditCell = worksheet.Cells[row, ExcelLayoutConstants.PreFormColumns.IsCredit].Value;
                 bool isCredit = ParseExcelBoolCell(isCreditCell, defaultValue: parsedAmount > 0);
@@ -235,39 +247,16 @@ namespace Server.Api.Orchestration.Contracts
             var expenseSummaryOrder = fixedExpenses.Concat(extraExpenseKeys).ToList();
             var movementSummaryOrder = ExcelLayoutConstants.FinancialMovementGroupOrder.ToList();
 
-            // Guarda o número da linha de resumo de cada categoria para vincular a fórmula ao subtotal do grupo aberto
+            // Guarda a linha de resumo de cada categoria para vincular fórmulas aos subtotais dos grupos abertos
             var summaryRowByKey = new Dictionary<string, int>(StringComparer.Ordinal);
+            int creditsSummaryRow = 0;
 
             int currentRow = 1;
 
             // =========================================================================
-            // BLOCO 1: RESUMO TOTALIZADO DE DESPESAS (Ordem fixa + eventuais extras + TOTAL GERAL)
-            // =========================================================================
-            CreateSummarySectionHeader(
-                outSheet,
-                currentRow,
-                sectionTitle: "RESUMO DE DESPESAS POR GRUPO",
-                bgColor: ExcelThemeConstants.HeaderFinanceBg,
-                textColor: ExcelThemeConstants.HeaderFinanceText);
-            currentRow++;
-
-            int expenseSummaryStartRow = currentRow;
-            for (int i = 0; i < expenseSummaryOrder.Count; i++)
-            {
-                string key = expenseSummaryOrder[i];
-                int itemCount = groupsByCanonicalKey.TryGetValue(key, out var list) ? list.Count : 0;
-
-                summaryRowByKey[key] = currentRow;
-                WriteSummaryRow(outSheet, currentRow, key, itemCount, isAlternateRow: i % 2 == 1);
-                currentRow++;
-            }
-
-            int expenseSummaryEndRow = currentRow - 1;
-            WriteGrandTotalRow(outSheet, currentRow, "TOTAL GERAL", expenseSummaryStartRow, expenseSummaryEndRow);
-            currentRow += 2; // Espaço visual entre Bloco 1 e Bloco 2
-
-            // =========================================================================
-            // BLOCO 2: RESUMO DE MOVIMENTAÇÕES FINANCEIRAS (CRÉDITOS, SAQUES E RESGATES)
+            // BLOCO 1: CRÉDITOS, SAQUES E RESGATES (no topo da planilha)
+            // CRÉDITOS agrega todos os lançamentos com IsCredit=true fora de RESGATE/MOVIMENTACAO INTERNA
+            // (ex.: INSS em CREDITO + recebimentos em ALUGUEL).
             // =========================================================================
             CreateSummarySectionHeader(
                 outSheet,
@@ -277,21 +266,84 @@ namespace Server.Api.Orchestration.Contracts
                 textColor: ExcelThemeConstants.HeaderRulesText);
             currentRow++;
 
+            int totalCreditTransactions = statementResponse.SpendingDataList.Count(x =>
+            {
+                string key = NormalizeCategoryCanonicalKey(x.Category);
+                return x.IsCredit && key != "RESGATE" && key != internalTransferKey;
+            });
+
             for (int i = 0; i < movementSummaryOrder.Count; i++)
             {
                 string key = movementSummaryOrder[i];
-                int itemCount = groupsByCanonicalKey.TryGetValue(key, out var list) ? list.Count : 0;
+                bool isCreditLine = key == "CREDITO";
+                int itemCount = isCreditLine
+                    ? totalCreditTransactions
+                    : (groupsByCanonicalKey.TryGetValue(key, out var list) ? list.Count : 0);
 
                 summaryRowByKey[key] = currentRow;
-                WriteSummaryRow(outSheet, currentRow, FormatMovementDisplayLabel(key), itemCount, isAlternateRow: i % 2 == 1, isMovementBlock: true);
+                if (isCreditLine)
+                    creditsSummaryRow = currentRow;
+
+                // CRÉDITOS em verde; SAQUES e RESGATES em vermelho para indicar natureza de retirada/consumo
+                Color? valueColorOverride = itemCount == 0
+                    ? null
+                    : isCreditLine
+                        ? ExcelThemeConstants.CreditText
+                        : ExcelThemeConstants.DebitText;
+
+                WriteSummaryRow(
+                    outSheet,
+                    currentRow,
+                    FormatMovementDisplayLabel(key),
+                    itemCount,
+                    isAlternateRow: i % 2 == 1,
+                    valueColorOverride: valueColorOverride);
+
                 currentRow++;
             }
 
+            currentRow += 1; // Espaço visual entre Bloco 1 e Bloco 2
+
+            // =========================================================================
+            // BLOCO 2: RESUMO POR GRUPOS (Ordem fixa + eventuais extras + TOTAL GERAL)
+            // =========================================================================
+            CreateSummarySectionHeader(
+                outSheet,
+                currentRow,
+                sectionTitle: "RESUMO POR GRUPOS",
+                bgColor: ExcelThemeConstants.HeaderFinanceBg,
+                textColor: ExcelThemeConstants.HeaderFinanceText);
+            currentRow++;
+
+            int expenseSummaryStartRow = currentRow;
+            for (int i = 0; i < expenseSummaryOrder.Count; i++)
+            {
+                string key = expenseSummaryOrder[i];
+                var groupList = groupsByCanonicalKey.TryGetValue(key, out var list) ? list : null;
+                int itemCount = groupList?.Count ?? 0;
+
+                // Se todos os lançamentos do grupo forem de crédito (ex.: ALUGUEL), destaca o valor em verde
+                bool isPureCreditGroup = itemCount > 0 && groupList!.All(x => x.IsCredit);
+
+                summaryRowByKey[key] = currentRow;
+                WriteSummaryRow(
+                    outSheet,
+                    currentRow,
+                    key,
+                    itemCount,
+                    isAlternateRow: i % 2 == 1,
+                    valueColorOverride: isPureCreditGroup ? ExcelThemeConstants.CreditText : null);
+
+                currentRow++;
+            }
+
+            int expenseSummaryEndRow = currentRow - 1;
+            WriteGrandTotalRow(outSheet, currentRow, "TOTAL GERAL", expenseSummaryStartRow, expenseSummaryEndRow);
             currentRow += 2; // Espaço visual antes dos Grupos Abertos
 
             // =========================================================================
             // BLOCO 3: GRUPOS ABERTOS (Detalhamento na ordem prioritária exata)
-            // Ordem: 7 despesas fixas -> demais despesas -> CREDITO/SAQUE/RESGATE -> MOVIMENTACAO INTERNA
+            // Ordem: 7 grupos fixos -> demais grupos -> CRÉDITOS/SAQUES/RESGATES -> MOVIMENTACAO INTERNA
             // =========================================================================
             var openGroupsOrder = expenseSummaryOrder
                 .Concat(movementSummaryOrder)
@@ -300,6 +352,8 @@ namespace Server.Api.Orchestration.Contracts
                 .ToList();
 
             var subtotalRowByKey = new Dictionary<string, int>(StringComparer.Ordinal);
+            var creditFormulaRefs = new List<string>();
+            string valueColLetter = ExcelCellAddress.GetColumnLetter(ExcelLayoutConstants.FinalColumns.Value);
             bool isFirstOpenGroup = true;
 
             foreach (string key in openGroupsOrder)
@@ -313,6 +367,8 @@ namespace Server.Api.Orchestration.Contracts
 
                 int startRow = currentRow;
                 int indexInGroup = 0;
+                bool eligibleForCreditsTotal = key != "RESGATE" && key != internalTransferKey;
+                var groupCreditRows = new List<int>();
 
                 foreach (var item in groupItems)
                 {
@@ -329,6 +385,11 @@ namespace Server.Api.Orchestration.Contracts
 
                     ApplyFinalDataRowStyle(outSheet, currentRow, item, isAlternateRow: indexInGroup % 2 == 1);
 
+                    if (eligibleForCreditsTotal && item.IsCredit)
+                    {
+                        groupCreditRows.Add(currentRow);
+                    }
+
                     currentRow++;
                     indexInGroup++;
                 }
@@ -336,13 +397,29 @@ namespace Server.Api.Orchestration.Contracts
                 CreateFinalGroupSummary(outSheet, startRow, currentRow);
                 subtotalRowByKey[key] = currentRow;
 
+                // Se todo o grupo é de crédito (ex.: ALUGUEL ou CREDITO), vincula o subtotal do grupo;
+                // se for misto, vincula apenas as linhas de crédito específicas do grupo.
+                if (eligibleForCreditsTotal && groupCreditRows.Count > 0)
+                {
+                    if (groupCreditRows.Count == groupItems.Count)
+                    {
+                        creditFormulaRefs.Add($"{valueColLetter}{currentRow}");
+                    }
+                    else
+                    {
+                        creditFormulaRefs.AddRange(groupCreditRows.Select(r => $"{valueColLetter}{r}"));
+                    }
+                }
+
                 currentRow += 2;
             }
 
             // Vincula as células de valor dos Blocos 1 e 2 via fórmula direta aos subtotais dos Grupos Abertos
-            string valueColLetter = ExcelCellAddress.GetColumnLetter(ExcelLayoutConstants.FinalColumns.Value);
             foreach (var (key, summaryRow) in summaryRowByKey)
             {
+                if (summaryRow == creditsSummaryRow)
+                    continue;
+
                 var cell = outSheet.Cells[summaryRow, ExcelLayoutConstants.FinalColumns.Value];
                 if (subtotalRowByKey.TryGetValue(key, out int subtotalRow))
                 {
@@ -351,6 +428,20 @@ namespace Server.Api.Orchestration.Contracts
                 else
                 {
                     cell.Value = 0m;
+                }
+            }
+
+            // Fórmula consolidada da linha CRÉDITOS (ex.: =F62+F85 somando ALUGUEL + CREDITO + quaisquer outros créditos)
+            if (creditsSummaryRow > 0)
+            {
+                var creditsCell = outSheet.Cells[creditsSummaryRow, ExcelLayoutConstants.FinalColumns.Value];
+                if (creditFormulaRefs.Count > 0)
+                {
+                    creditsCell.Formula = $"={string.Join("+", creditFormulaRefs)}";
+                }
+                else
+                {
+                    creditsCell.Value = 0m;
                 }
             }
 
@@ -419,7 +510,7 @@ namespace Server.Api.Orchestration.Contracts
             string label,
             int itemCount,
             bool isAlternateRow,
-            bool isMovementBlock = false)
+            Color? valueColorOverride = null)
         {
             outSheet.Row(row).Height = ExcelThemeConstants.DataRowHeight;
 
@@ -450,9 +541,7 @@ namespace Server.Api.Orchestration.Contracts
             valueCell.Style.Font.Color.SetColor(
                 itemCount == 0
                     ? ExcelThemeConstants.TextMuted
-                    : isMovementBlock
-                        ? ExcelThemeConstants.CreditText
-                        : ExcelThemeConstants.TextPrimary);
+                    : valueColorOverride ?? ExcelThemeConstants.TextPrimary);
         }
 
         private static void WriteGrandTotalRow(ExcelWorksheet outSheet, int row, string label, int startRow, int endRow)
