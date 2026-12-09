@@ -792,20 +792,31 @@ namespace Server.Api.Orchestration.Contracts
             _ => canonicalKey
         };
 
+        /// <summary>
+        /// Determina o nome do arquivo Excel utilizando o mês predominante (moda) dos lançamentos,
+        /// evitando que uma única transação isolada de fim do mês anterior (ex.: 30/10 ou 31/10)
+        /// rotule erroneamente um extrato inteiro de Novembro como Outubro.
+        /// </summary>
         private string CreateXlsArchiveName(string prefix, List<SpendingData> spendingDataList)
         {
-            var earliest = spendingDataList
+            var validDates = spendingDataList
                 .Select(x => (Item: x, ParsedDate: ParseTransactionDateOrMin(x.Date)))
                 .Where(x => x.ParsedDate != DateTime.MinValue)
-                .OrderBy(x => x.ParsedDate)
-                .FirstOrDefault();
+                .ToList();
 
-            if (earliest.Item == null)
+            if (validDates.Count == 0)
                 return ExcelLayoutConstants.FallbackArchiveName;
 
-            DateTime archiveDate = earliest.ParsedDate;
+            var predominantMonth = validDates
+                .GroupBy(x => (x.ParsedDate.Year, x.ParsedDate.Month))
+                .OrderByDescending(g => g.Count())
+                .ThenByDescending(g => g.Key.Year)
+                .ThenByDescending(g => g.Key.Month)
+                .First();
 
-            int monthOffset = _bankParserFactory.GetCompetencyMonthOffset(earliest.Item.Bank);
+            DateTime archiveDate = new(predominantMonth.Key.Year, predominantMonth.Key.Month, 1);
+
+            int monthOffset = _bankParserFactory.GetCompetencyMonthOffset(predominantMonth.First().Item.Bank);
             if (monthOffset != 0)
             {
                 archiveDate = archiveDate.AddMonths(monthOffset);

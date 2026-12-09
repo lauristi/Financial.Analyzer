@@ -191,6 +191,29 @@ public class FinancialWorkflowTests
     }
 
     [Fact]
+    public async Task CreateFinalExcelAsync_ShouldUsePredominantMonthForFileName_IgnoringIsolatedPreviousMonthDate()
+    {
+        var sanitizer = new DataSanitizerService();
+        var parserFactory = new BankParserFactory(new IBankParser[] { new BbBankParser(sanitizer), new NubankParser(sanitizer) });
+        var xlsService = new StatementXlsService(parserFactory);
+
+        var response = new StatementResponse
+        {
+            SpendingDataList = new List<SpendingData>
+            {
+                new() { Date = "30/10/2026", Bank = "BB", Subject = "Compra isolada fim de outubro", Category = "CASA", Value = -50m },
+                new() { Date = "03/11/2026", Bank = "BB", Subject = "Compra 1 Novembro", Category = "CASA", Value = -100m },
+                new() { Date = "10/11/2026", Bank = "Nubank", Subject = "Compra 2 Novembro", Category = "MERCADO", Value = -200m },
+                new() { Date = "25/11/2026", Bank = "Nubank", Subject = "Compra 3 Novembro", Category = "FARMACIA", Value = -80m }
+            }
+        };
+
+        await xlsService.CreateFinalExcelAsync(response);
+
+        Assert.Equal("final-Extrato-11-NOVEMBRO-2026.xlsx", response.FileName);
+    }
+
+    [Fact]
     public async Task ExecuteOrchestrationAsync_ShouldSkipAiCompletely_WhenUseAiIsFalse()
     {
         var sanitizer = new DataSanitizerService();
