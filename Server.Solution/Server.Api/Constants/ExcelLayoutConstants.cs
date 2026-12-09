@@ -13,7 +13,12 @@ namespace Server.Api.Constants
 
         public const string PreFormSheetName = "Lançamentos";
         public const string FinalSheetName = "Resumo de Gastos";
+        public const string AllTransactionsSheetName = "Todos os Lançamentos";
         public const string SuggestedRulesSheetName = "Novas Regras Sugeridas";
+
+        public const string DateDisplayFormat = "dd/MM/yyyy";
+        public const string GroupTableNamePrefix = "Tbl_";
+        public const string AllTransactionsTableName = "Tbl_TodosLancamentos";
 
         public const string CurrencyNumberFormat = "#,##0.00";
         public const string PercentNumberFormat = "0%";
@@ -101,7 +106,8 @@ namespace Server.Api.Constants
         };
 
         /// <summary>
-        /// Índices base-1 das colunas da Planilha Final agrupada por categoria.
+        /// Índices base-1 e rótulos das colunas da Planilha Final agrupada por categoria
+        /// e da aba auxiliar "Todos os Lançamentos".
         /// </summary>
         public static class FinalColumns
         {
@@ -112,6 +118,14 @@ namespace Server.Api.Constants
             public const int CategoryOwner = 5;
             public const int Value = 6;
             public const int Score = 7;
+
+            public const string DateHeader = "DATA";
+            public const string BankHeader = "BANCO";
+            public const string SubjectHeader = "DESCRIÇÃO";
+            public const string CategoryHeader = "CATEGORIA";
+            public const string CategoryOwnerHeader = "DONO";
+            public const string ValueHeader = "VALOR";
+            public const string ScoreHeader = "SCORE";
         }
     }
 }

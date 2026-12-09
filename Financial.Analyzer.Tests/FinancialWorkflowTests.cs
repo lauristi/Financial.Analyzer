@@ -4,6 +4,7 @@ using Financial.Analyzer.Contracts.Constants;
 using Financial.Analyzer.Contracts.Models;
 using Microsoft.Extensions.Logging.Abstractions;
 using OfficeOpenXml;
+using OfficeOpenXml.Table;
 using Server.Api.Constants;
 using Server.Api.Infrastructure;
 using Server.Api.Models;
@@ -194,6 +195,36 @@ public class FinancialWorkflowTests
         Assert.Equal("CASA", sheet.Cells[17, ExcelLayoutConstants.FinalColumns.Subject].Text);
         Assert.Equal("FARMACIA", sheet.Cells[21, ExcelLayoutConstants.FinalColumns.Subject].Text);
         Assert.Equal("MERCADO", sheet.Cells[25, ExcelLayoutConstants.FinalColumns.Subject].Text);
+
+        // Valida Recolhimento (Outline) nos grupos abertos: cabeçalho/subtotal em nível 0, lançamentos em nível 1
+        Assert.False(sheet.OutLineSummaryBelow);
+        Assert.Equal(0, sheet.Row(17).OutlineLevel); // Cabeçalho CASA
+        Assert.Equal(1, sheet.Row(18).OutlineLevel); // Lançamento CASA
+        Assert.Equal(0, sheet.Row(19).OutlineLevel); // SUBTOTAL DO GRUPO CASA
+
+        // Valida Tabelas Excel independentes por grupo com filtro/ordenação habilitados e paleta preservada
+        Assert.Equal(11, sheet.Tables.Count);
+        var casaTable = sheet.Tables["Tbl_CASA"];
+        Assert.NotNull(casaTable);
+        Assert.True(casaTable.ShowFilter);
+        Assert.Equal(TableStyles.None, casaTable.TableStyle);
+        Assert.Equal("DATA", sheet.Cells[21, ExcelLayoutConstants.FinalColumns.Date].Text);
+        Assert.Equal("VALOR", sheet.Cells[21, ExcelLayoutConstants.FinalColumns.Value].Text);
+        // No .xlsx reaberto, datas reais do Excel são gravadas como serial numérico (OA Date) + formato dd/MM/yyyy
+        Assert.IsType<double>(sheet.Cells[18, ExcelLayoutConstants.FinalColumns.Date].Value);
+        Assert.Equal(ExcelLayoutConstants.DateDisplayFormat, sheet.Cells[18, ExcelLayoutConstants.FinalColumns.Date].Style.Numberformat.Format);
+        Assert.Equal(new DateTime(2026, 11, 5), sheet.Cells[18, ExcelLayoutConstants.FinalColumns.Date].GetValue<DateTime>());
+
+        // Valida nova aba consolidada "Todos os Lançamentos" com tabela única ordenável/filtrável
+        var allSheet = pkg.Workbook.Worksheets[ExcelLayoutConstants.AllTransactionsSheetName];
+        Assert.NotNull(allSheet);
+        Assert.Equal(12, allSheet.Dimension.End.Row); // 1 cabeçalho + 11 lançamentos
+        var allTable = allSheet.Tables[ExcelLayoutConstants.AllTransactionsTableName];
+        Assert.NotNull(allTable);
+        Assert.True(allTable.ShowFilter);
+        Assert.Equal(TableStyles.None, allTable.TableStyle);
+        Assert.IsType<double>(allSheet.Cells[2, ExcelLayoutConstants.FinalColumns.Date].Value);
+        Assert.Equal(ExcelLayoutConstants.DateDisplayFormat, allSheet.Cells[2, ExcelLayoutConstants.FinalColumns.Date].Style.Numberformat.Format);
     }
 
     [Fact]

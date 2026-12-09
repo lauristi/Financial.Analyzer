@@ -3,6 +3,7 @@ using Financial.Analyzer.Contracts.Enums;
 using Financial.Analyzer.Contracts.Models;
 using OfficeOpenXml;
 using OfficeOpenXml.Style;
+using OfficeOpenXml.Table;
 using Server.Api.Constants;
 using Server.Api.Models;
 using Server.Api.Orchestration.Interface;
@@ -15,10 +16,11 @@ namespace Server.Api.Orchestration.Contracts
 {
     /// <summary>
     /// Gera e lê as planilhas Excel (.xlsx) 100% em memória (stateless) utilizando EPPlus.
-    /// Aplica uma paleta pastel suave (<see cref="ExcelThemeConstants"/>) e organiza a Planilha Final em:
-    /// 1) Resumo de Despesas na ordem prioritária + TOTAL GERAL;
-    /// 2) Resumo de Movimentações Financeiras (CREDITO, SAQUE, RESGATE);
-    /// 3) Grupos Abertos detalhados respeitando exatamente a mesma ordenação.
+    /// Aplica paleta pastel suave (<see cref="ExcelThemeConstants"/>) e organiza a Planilha Final em:
+    /// 1) Aba "Resumo de Gastos": Bloco de Créditos/Saques/Resgates, Resumo por Grupos + Total Geral
+    ///    e Grupos Abertos com recolhimento nativo (+ / -) e tabelas independentes ordenáveis;
+    /// 2) Aba "Todos os Lançamentos": tabela única consolidada para filtragem e ordenação global do mês;
+    /// 3) Aba "Novas Regras Sugeridas": sugestões prontas para copiar/colar em expenses.xlsx.
     /// </summary>
     public class StatementXlsService : IStatementXlsService
     {
@@ -225,6 +227,14 @@ namespace Server.Api.Orchestration.Contracts
             ExcelWorksheet outSheet = outputPackage.Workbook.Worksheets.Add(ExcelLayoutConstants.FinalSheetName);
             ApplyBaseWorksheetStyle(outSheet);
 
+            // Coloca o botão de recolhimento (- / +) na linha do cabeçalho de cada grupo (acima das transações).
+            // Assim, ao recolher um grupo (ou clicar no nível [1] no canto superior esquerdo do Excel),
+            // o cabeçalho do grupo e seu SUBTOTAL DO GRUPO permanecem visíveis.
+            outSheet.OutLineSummaryBelow = false;
+
+            // Nomes de Tabelas Excel (ListObject) precisam ser únicos em toda a pasta de trabalho.
+            var usedTableNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
             // Agrupa todos os lançamentos pela chave canônica da categoria (normalizada sem acento/plural especial)
             var groupsByCanonicalKey = statementResponse.SpendingDataList
                 .GroupBy(x => NormalizeCategoryCanonicalKey(x.Category))
@@ -353,15 +363,16 @@ namespace Server.Api.Orchestration.Contracts
             var subtotalRowByKey = new Dictionary<string, int>(StringComparer.Ordinal);
             var creditFormulaRefs = new List<string>();
             string valueColLetter = ExcelCellAddress.GetColumnLetter(ExcelLayoutConstants.FinalColumns.Value);
-            bool isFirstOpenGroup = true;
 
             foreach (string key in openGroupsOrder)
             {
                 var groupItems = groupsByCanonicalKey[key];
                 string displayTitle = FormatMovementDisplayLabel(key);
 
-                CreateFinalGroupHeader(outSheet, currentRow, displayTitle, includeColumnTitles: isFirstOpenGroup);
-                isFirstOpenGroup = false;
+                // Cabeçalho de cada grupo (OutlineLevel = 0) com títulos completos em todas as colunas
+                // para habilitar ordenação/filtro independente por meio de Tabela Excel nativa.
+                int headerRow = currentRow;
+                CreateFinalGroupHeader(outSheet, headerRow, displayTitle);
                 currentRow++;
 
                 int startRow = currentRow;
@@ -369,23 +380,29 @@ namespace Server.Api.Orchestration.Contracts
 
                 foreach (var item in groupItems)
                 {
-                    outSheet.Row(currentRow).Height = ExcelThemeConstants.DataRowHeight;
+                    WriteFinalTransactionRow(outSheet, currentRow, item, isAlternateRow: indexInGroup % 2 == 1);
 
-                    outSheet.Cells[currentRow, ExcelLayoutConstants.FinalColumns.Date].Value = item.Date;
-                    outSheet.Cells[currentRow, ExcelLayoutConstants.FinalColumns.Bank].Value = item.Bank;
-                    outSheet.Cells[currentRow, ExcelLayoutConstants.FinalColumns.Subject].Value = item.Subject;
-                    outSheet.Cells[currentRow, ExcelLayoutConstants.FinalColumns.Category].Value = item.Category;
-                    outSheet.Cells[currentRow, ExcelLayoutConstants.FinalColumns.CategoryOwner].Value = item.CategoryOwner;
-                    outSheet.Cells[currentRow, ExcelLayoutConstants.FinalColumns.Value].Value = Math.Abs(item.Value);
-                    outSheet.Cells[currentRow, ExcelLayoutConstants.FinalColumns.Value].Style.Numberformat.Format = ExcelThemeConstants.CurrencyFormat;
-                    outSheet.Cells[currentRow, ExcelLayoutConstants.FinalColumns.Score].Value = item.Score;
-
-                    ApplyFinalDataRowStyle(outSheet, currentRow, item, isAlternateRow: indexInGroup % 2 == 1);
+                    // OutlineLevel = 1 torna apenas os lançamentos recolhíveis, mantendo cabeçalho e subtotal visíveis.
+                    outSheet.Row(currentRow).OutlineLevel = 1;
 
                     currentRow++;
                     indexInGroup++;
                 }
 
+                int endRow = currentRow - 1;
+
+                // Converte o bloco [headerRow..endRow] em Tabela Excel independente.
+                // Isso permite ordenar A-Z / Z-A ou filtrar somente os itens deste grupo sem afetar outros grupos.
+                AttachSortableTable(
+                    outSheet,
+                    headerRow,
+                    endRow,
+                    ExcelLayoutConstants.FinalColumns.Score,
+                    tablePrefix: ExcelLayoutConstants.GroupTableNamePrefix,
+                    rawName: key,
+                    usedTableNames);
+
+                // Linha de SUBTOTAL DO GRUPO fica fora da Tabela (OutlineLevel = 0) para permanecer visível ao recolher.
                 CreateFinalGroupSummary(outSheet, startRow, currentRow);
                 subtotalRowByKey[key] = currentRow;
 
@@ -431,11 +448,17 @@ namespace Server.Api.Orchestration.Contracts
 
             if (outSheet.Dimension != null)
             {
-                AutoFitWithPadding(outSheet, ExcelLayoutConstants.FinalColumns.Score, extraPadding: 3.5);
+                AutoFitWithPadding(outSheet, ExcelLayoutConstants.FinalColumns.Score, extraPadding: 4.5);
                 outSheet.Column(ExcelLayoutConstants.FinalColumns.Value).Width = Math.Max(outSheet.Column(ExcelLayoutConstants.FinalColumns.Value).Width, 18);
             }
 
-            // Aba adicional: Novas Regras Sugeridas (pronta para copiar/colar em expenses.xlsx)
+            // Aba adicional 1: Todos os Lançamentos (tabela única global para pesquisa, filtro e ordenação do mês inteiro)
+            if (statementResponse.SpendingDataList.Count > 0)
+            {
+                AppendAllTransactionsSheet(outputPackage, statementResponse.SpendingDataList, usedTableNames);
+            }
+
+            // Aba adicional 2: Novas Regras Sugeridas (pronta para copiar/colar em expenses.xlsx)
             if (statementResponse.SuggestedRules.Count > 0)
             {
                 AppendSuggestedRulesSheet(outputPackage, statementResponse.SuggestedRules);
@@ -551,7 +574,7 @@ namespace Server.Api.Orchestration.Contracts
 
             var sumRange = outSheet.Cells[startRow, ExcelLayoutConstants.FinalColumns.Value, endRow, ExcelLayoutConstants.FinalColumns.Value].Address;
             var totalValueCell = outSheet.Cells[row, ExcelLayoutConstants.FinalColumns.Value];
-            totalValueCell.Formula = $"SUM({sumRange})";
+            totalValueCell.Formula = $"ROUND(SUM({sumRange}),2)";
             totalValueCell.Style.Numberformat.Format = ExcelThemeConstants.CurrencyFormat;
             totalValueCell.Style.HorizontalAlignment = ExcelHorizontalAlignment.Right;
             totalValueCell.Style.Font.Color.SetColor(ExcelThemeConstants.HeaderFinanceText);
@@ -753,13 +776,199 @@ namespace Server.Api.Orchestration.Contracts
             sheet.View.FreezePanes(2, 1);
         }
 
-        private static void CreateFinalGroupHeader(ExcelWorksheet outSheet, int actualRow, string title, bool includeColumnTitles)
+        /// <summary>
+        /// Escreve uma linha de lançamento no formato padronizado da Planilha Final.
+        /// Reutilizado tanto nos Grupos Abertos ("Resumo de Gastos") quanto na aba "Todos os Lançamentos".
+        /// </summary>
+        private static void WriteFinalTransactionRow(
+            ExcelWorksheet sheet,
+            int row,
+            SpendingData item,
+            bool isAlternateRow)
+        {
+            sheet.Row(row).Height = ExcelThemeConstants.DataRowHeight;
+
+            // Grava a data como DateTime real quando válida para que a ordenação da Tabela Excel seja cronológica
+            // (se gravada como texto "dd/MM/yyyy", o Excel ordenaria alfabeticamente pelo dia).
+            var dateCell = sheet.Cells[row, ExcelLayoutConstants.FinalColumns.Date];
+            DateTime parsedDate = ParseTransactionDateOrMin(item.Date);
+            if (parsedDate != DateTime.MinValue)
+            {
+                dateCell.Value = parsedDate;
+                dateCell.Style.Numberformat.Format = ExcelLayoutConstants.DateDisplayFormat;
+            }
+            else
+            {
+                dateCell.Value = item.Date;
+            }
+
+            sheet.Cells[row, ExcelLayoutConstants.FinalColumns.Bank].Value = item.Bank;
+            sheet.Cells[row, ExcelLayoutConstants.FinalColumns.Subject].Value = item.Subject;
+            sheet.Cells[row, ExcelLayoutConstants.FinalColumns.Category].Value = item.Category;
+            sheet.Cells[row, ExcelLayoutConstants.FinalColumns.CategoryOwner].Value = item.CategoryOwner;
+
+            var valueCell = sheet.Cells[row, ExcelLayoutConstants.FinalColumns.Value];
+            valueCell.Value = Math.Abs(item.Value);
+            valueCell.Style.Numberformat.Format = ExcelThemeConstants.CurrencyFormat;
+
+            sheet.Cells[row, ExcelLayoutConstants.FinalColumns.Score].Value = item.Score;
+
+            ApplyFinalDataRowStyle(sheet, row, item, isAlternateRow);
+        }
+
+        /// <summary>
+        /// Cria a aba auxiliar "Todos os Lançamentos" contendo todas as transações do mês em uma única Tabela Excel,
+        /// permitindo filtrar por banco, dono ou ordenar alfabeticamente/por valor em visão consolidada.
+        /// </summary>
+        private static void AppendAllTransactionsSheet(
+            ExcelPackage package,
+            List<SpendingData> items,
+            HashSet<string> usedTableNames)
+        {
+            var sheet = package.Workbook.Worksheets.Add(ExcelLayoutConstants.AllTransactionsSheetName);
+            ApplyBaseWorksheetStyle(sheet);
+
+            const int headerRow = 1;
+            CreateFinalGroupHeader(
+                sheet,
+                headerRow,
+                title: ExcelLayoutConstants.FinalColumns.SubjectHeader,
+                bgColor: ExcelThemeConstants.HeaderFinanceBg,
+                textColor: ExcelThemeConstants.HeaderFinanceText);
+
+            var orderedItems = items
+                .OrderBy(x => ParseTransactionDateOrMin(x.Date))
+                .ThenBy(x => x.Subject, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            int currentRow = headerRow + 1;
+            for (int i = 0; i < orderedItems.Count; i++)
+            {
+                WriteFinalTransactionRow(sheet, currentRow, orderedItems[i], isAlternateRow: i % 2 == 1);
+                currentRow++;
+            }
+
+            int lastRow = currentRow - 1;
+            AttachSortableTable(
+                sheet,
+                headerRow,
+                lastRow,
+                ExcelLayoutConstants.FinalColumns.Score,
+                tablePrefix: string.Empty,
+                rawName: ExcelLayoutConstants.AllTransactionsTableName,
+                usedTableNames);
+
+            AutoFitWithPadding(sheet, ExcelLayoutConstants.FinalColumns.Score, extraPadding: 4.5);
+            sheet.Column(ExcelLayoutConstants.FinalColumns.Value).Width = Math.Max(sheet.Column(ExcelLayoutConstants.FinalColumns.Value).Width, 18);
+            sheet.View.FreezePanes(2, 1);
+        }
+
+        /// <summary>
+        /// Registra um intervalo [headerRow..endRow] como Tabela Excel nativa (ListObject) com filtro/ordenação ativos.
+        /// Usa TableStyles.None para preservar integralmente a paleta pastel aplicada célula a célula.
+        /// </summary>
+        private static void AttachSortableTable(
+            ExcelWorksheet sheet,
+            int headerRow,
+            int endRow,
+            int lastColumn,
+            string tablePrefix,
+            string rawName,
+            HashSet<string> usedTableNames)
+        {
+            if (endRow < headerRow)
+                return;
+
+            string tableName = BuildValidExcelTableName(tablePrefix, rawName, usedTableNames);
+            var tableRange = sheet.Cells[headerRow, 1, endRow, lastColumn];
+            var table = sheet.Tables.Add(tableRange, tableName);
+
+            table.TableStyle = TableStyles.None;
+            table.ShowHeader = true;
+            table.ShowFilter = true;
+            table.ShowTotal = false;
+        }
+
+        /// <summary>
+        /// Gera um identificador de Tabela válido para o Excel (apenas letras, números e '_', iniciando por letra,
+        /// sem espaços ou acentos e único em toda a pasta de trabalho).
+        /// </summary>
+        private static string BuildValidExcelTableName(string prefix, string rawName, HashSet<string> usedTableNames)
+        {
+            string normalized = NormalizeCategoryCanonicalKey(rawName);
+            var sb = new StringBuilder(prefix.Length + normalized.Length + 4);
+            sb.Append(prefix);
+
+            foreach (char c in normalized)
+            {
+                if (char.IsAsciiLetterOrDigit(c) || c == '_')
+                    sb.Append(c);
+                else if (char.IsWhiteSpace(c) || c == '-')
+                    sb.Append('_');
+            }
+
+            string baseName = sb.ToString().Trim('_');
+            if (string.IsNullOrEmpty(baseName) || !char.IsAsciiLetter(baseName[0]))
+            {
+                baseName = $"{ExcelLayoutConstants.GroupTableNamePrefix}Grupo";
+            }
+
+            string candidate = baseName;
+            int suffix = 2;
+            while (!usedTableNames.Add(candidate))
+            {
+                candidate = $"{baseName}_{suffix++}";
+            }
+
+            return candidate;
+        }
+
+        /// <summary>
+        /// Garante que o título da coluna de descrição (nome do grupo) não colida com os demais cabeçalhos fixos
+        /// da Tabela Excel, evitando erro de coluna duplicada no arquivo .xlsx.
+        /// </summary>
+        private static string ResolveSafeSubjectColumnHeader(string title)
+        {
+            string trimmed = string.IsNullOrWhiteSpace(title)
+                ? ExcelLayoutConstants.FinalColumns.SubjectHeader
+                : title.Trim();
+
+            bool collidesWithFixedHeader =
+                trimmed.Equals(ExcelLayoutConstants.FinalColumns.DateHeader, StringComparison.OrdinalIgnoreCase) ||
+                trimmed.Equals(ExcelLayoutConstants.FinalColumns.BankHeader, StringComparison.OrdinalIgnoreCase) ||
+                trimmed.Equals(ExcelLayoutConstants.FinalColumns.CategoryHeader, StringComparison.OrdinalIgnoreCase) ||
+                trimmed.Equals(ExcelLayoutConstants.FinalColumns.CategoryOwnerHeader, StringComparison.OrdinalIgnoreCase) ||
+                trimmed.Equals(ExcelLayoutConstants.FinalColumns.ValueHeader, StringComparison.OrdinalIgnoreCase) ||
+                trimmed.Equals(ExcelLayoutConstants.FinalColumns.ScoreHeader, StringComparison.OrdinalIgnoreCase);
+
+            return collidesWithFixedHeader
+                ? $"{ExcelLayoutConstants.FinalColumns.SubjectHeader} ({trimmed})"
+                : trimmed;
+        }
+
+        private static void CreateFinalGroupHeader(
+            ExcelWorksheet outSheet,
+            int actualRow,
+            string title,
+            Color? bgColor = null,
+            Color? textColor = null)
         {
             outSheet.Row(actualRow).Height = ExcelThemeConstants.GroupHeaderRowHeight;
 
-            string[] headers = includeColumnTitles
-                ? new[] { "DATA", "BANCO", title, "CATEGORIA", "DONO", "VALOR", "SCORE" }
-                : new[] { "", "", title, "", "", "", "" };
+            string subjectHeader = ResolveSafeSubjectColumnHeader(title);
+            string[] headers =
+            {
+                ExcelLayoutConstants.FinalColumns.DateHeader,
+                ExcelLayoutConstants.FinalColumns.BankHeader,
+                subjectHeader,
+                ExcelLayoutConstants.FinalColumns.CategoryHeader,
+                ExcelLayoutConstants.FinalColumns.CategoryOwnerHeader,
+                ExcelLayoutConstants.FinalColumns.ValueHeader,
+                ExcelLayoutConstants.FinalColumns.ScoreHeader
+            };
+
+            Color fill = bgColor ?? ExcelThemeConstants.FinalGroupHeaderBg;
+            Color fg = textColor ?? ExcelThemeConstants.FinalGroupHeaderText;
 
             for (int col = 0; col < headers.Length; col++)
             {
@@ -767,8 +976,8 @@ namespace Server.Api.Orchestration.Contracts
                 cell.Value = headers[col];
                 cell.Style.Font.Bold = true;
                 cell.Style.VerticalAlignment = ExcelVerticalAlignment.Center;
-                ApplySolidFill(cell, ExcelThemeConstants.FinalGroupHeaderBg);
-                cell.Style.Font.Color.SetColor(ExcelThemeConstants.FinalGroupHeaderText);
+                ApplySolidFill(cell, fill);
+                cell.Style.Font.Color.SetColor(fg);
                 cell.Style.Border.Bottom.Style = ExcelBorderStyle.Thin;
                 cell.Style.Border.Bottom.Color.SetColor(ExcelThemeConstants.BorderHeader);
 
@@ -801,9 +1010,11 @@ namespace Server.Api.Orchestration.Contracts
                 cell.Style.HorizontalAlignment = ExcelHorizontalAlignment.Left;
             }
 
+            // ROUND(SUM(...), 2) elimina ruídos de ponto flutuante (ex.: 934.55000000000018) e mantém o total
+            // intacto mesmo quando as linhas do grupo estão recolhidas pelo Outline.
             var sumRange = outSheet.Cells[startRow, ExcelLayoutConstants.FinalColumns.Value, currentRow - 1, ExcelLayoutConstants.FinalColumns.Value].Address;
             var totalCell = outSheet.Cells[currentRow, ExcelLayoutConstants.FinalColumns.Value];
-            totalCell.Formula = $"SUM({sumRange})";
+            totalCell.Formula = $"ROUND(SUM({sumRange}),2)";
             totalCell.Style.Numberformat.Format = ExcelThemeConstants.CurrencyFormat;
             totalCell.Style.HorizontalAlignment = ExcelHorizontalAlignment.Right;
         }
